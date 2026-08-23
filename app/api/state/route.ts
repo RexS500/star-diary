@@ -578,7 +578,7 @@ export async function POST(req: Request) {
             expectedRevision?: number;
         };
 
-        const childAccountActions = new Set(["child_redemption", "child_daily_task_complete"]);
+        const childAccountActions = new Set(["child_redemption", "cancel_redemption", "child_daily_task_complete"]);
         if (family.role === "child" && !childAccountActions.has(body.action)) requireFamilyManager(family);
 
         if (body.action === "set_parent_password") {
@@ -698,6 +698,20 @@ export async function POST(req: Request) {
                 if (!state.children.some(child => child.id === record.childId)) throw new ApiError("找不到孩子資料", 404);
                 if (state.redemptions.some((item: JsonRecord) => item.id === record.id)) return false;
                 state.redemptions = [record, ...state.redemptions];
+            });
+            return Response.json(accessPayload(result.state, result.revision, family, permissions));
+        }
+
+        if (body.action === "cancel_redemption") {
+            if (!body.recordId || !body.childId) throw new ApiError("兌換申請資料不完整", 400);
+            await assertChildPermission(family, body.childId, "operate");
+            const result = await mutateState(familyId, state => {
+                const index = state.redemptions.findIndex((item: JsonRecord) => item.id === body.recordId && item.childId === body.childId);
+                if (index < 0) throw new ApiError("找不到這筆兌換申請，請重新整理後再試", 404);
+                const redemption = state.redemptions[index];
+                if (redemption.status !== "pending") throw new ApiError("只有等待家長確認的兌換申請可以取消", 409);
+                state.redemptions.splice(index, 1);
+                return true;
             });
             return Response.json(accessPayload(result.state, result.revision, family, permissions));
         }

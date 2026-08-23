@@ -104,6 +104,18 @@ test("current task definitions can create a separately marked yesterday backfill
   assert.match(block,/completeDailyTask\(state, record, "parent", \{ backfilled: true \}\)/);
 });
 
+test("pending redemption requests can be cancelled only through server authorization",()=>{
+  const start=source.indexOf('if (body.action === "cancel_redemption")');
+  const end=source.indexOf('if (body.action === "child_daily_task_complete")',start);
+  const block=source.slice(start,end);
+  assert.ok(start>0);
+  assert.match(source,/new Set\(\["child_redemption", "cancel_redemption", "child_daily_task_complete"\]\)/);
+  assert.match(block,/assertChildPermission\(family, body\.childId, "operate"\)/);
+  assert.match(block,/item\.id === body\.recordId && item\.childId === body\.childId/);
+  assert.match(block,/redemption\.status !== "pending"/);
+  assert.match(block,/state\.redemptions\.splice\(index, 1\)/);
+});
+
 test("habit graduation is a parent-only server action that preserves history",()=>{
   const start=source.indexOf('if (body.action === "parent_daily_task_habit_action")');
   const end=source.indexOf('if (body.action === "parent_daily_task_action")',start);

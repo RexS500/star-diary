@@ -460,3 +460,18 @@ html,body{max-width:100%;overflow-x:hidden}
 .legal-contact-form{margin:8px 38px 38px;padding:26px;border:1px solid #cbddec;border-radius:16px;background:#f7fbff}.legal-contact-form header h2{margin:6px 0 7px;color:#263f57;font-size:24px}.legal-contact-form header>p:last-child{margin:0 0 20px;color:#667b90}.legal-contact-form form{display:grid;gap:15px}.legal-contact-form label{display:grid;gap:7px;color:#3e5870;font-size:12px;font-weight:900}.legal-contact-form input,.legal-contact-form select,.legal-contact-form textarea{width:100%;min-width:0;min-height:44px;padding:10px 12px;border:1px solid #bfcfdf;border-radius:9px;background:#fff;color:#223b52;font:inherit;font-weight:500}.legal-contact-form textarea{resize:vertical;line-height:1.6}.legal-contact-form input:focus,.legal-contact-form select:focus,.legal-contact-form textarea:focus{border-color:#2d70aa;outline:3px solid #d7ebff}.legal-contact-form label small{justify-self:end;color:#7b8a99;font-weight:500}.legal-form-row{display:grid;grid-template-columns:1fr 1fr;gap:13px}.legal-form-consent{grid-template-columns:auto 1fr!important;align-items:start}.legal-form-consent input{width:20px;min-height:20px;margin:1px 0 0}.legal-form-consent span{line-height:1.6}.legal-form-note,.legal-form-error{margin:0;padding:11px 13px;border-radius:9px;font-size:12px;line-height:1.6}.legal-form-note{border:1px solid #d9c475;background:#fff8df;color:#66551e}.legal-form-error{border:1px solid #e2b2ad;background:#fff1ef;color:#8f332f}.legal-form-actions{display:flex;justify-content:flex-end;gap:8px}.legal-form-actions button,.legal-form-success button{min-height:44px;padding:9px 16px;border:1px solid #b8cce0;border-radius:9px;background:#fff;color:#245f96;font-weight:900}.legal-form-actions .primary{border-color:#2563a6;background:#2563a6;color:#fff}.legal-form-actions button:disabled{opacity:.55;cursor:not-allowed}.legal-form-honeypot{position:absolute!important;left:-10000px!important;width:1px!important;height:1px!important;overflow:hidden!important}.legal-form-success{padding:19px;border:1px solid #a9d0b7;border-radius:12px;background:#edf9f1;color:#285d3d}.legal-form-success p{margin:8px 0 13px}.legal-form-success code{overflow-wrap:anywhere}.legal-form-success button{border-color:#9bc2aa;color:#285d3d}
 @media(max-width:620px){.legal-contact-form{margin:0 18px 24px;padding:18px}.legal-form-row{grid-template-columns:minmax(0,1fr)}.legal-form-actions{display:grid;grid-template-columns:1fr}.legal-form-actions button{width:100%}}
 @media print{.legal-contact-form{display:none!important}}
+
+/* Pending redemption request actions. */
+.redemption-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.redemption-actions button{min-height:42px;padding:9px 13px;border-radius:9px;font-weight:900;white-space:nowrap}
+.redemption-actions .primary{border:1px solid var(--g)}
+.redemption-cancel{border:1px solid #e0aaa6;background:#fff5f4;color:#a33f39}
+.redemption-actions button:disabled{opacity:.55;cursor:not-allowed}
+.redemption-cancel:focus-visible{outline:3px solid #f3c0bd;outline-offset:2px}
+@media(max-width:620px){
+  .redemption-entries article{align-items:flex-start;flex-wrap:wrap}
+  .redemption-entries .entry-copy{min-width:calc(100% - 62px)}
+  .redemption-entries>article>strong{margin-left:59px}
+  .redemption-actions{width:100%;margin-left:59px}
+  .redemption-actions button{flex:1;min-width:0}
+}

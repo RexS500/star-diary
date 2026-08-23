@@ -17,6 +17,19 @@ test("Star Diary keeps its production metadata and application shell", async () 
   assert.doesNotMatch(`${layout}\n${page}\n${home}`, /codex-preview|Your site is taking shape|Codex is working/i);
 });
 
+test("redemption history exposes role-appropriate pending request cancellation", async () => {
+  const [home, css] = await Promise.all([
+    readFile(new URL("../app/star-home.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(home,/role==="家長"\?"刪除申請":"取消申請"/);
+  assert.match(home,/action:"cancel_redemption"/);
+  assert.match(home,/canOperateSelectedChild&&<button className="redemption-cancel"/);
+  assert.match(home,/red\.status!=="pending"/);
+  assert.match(css,/\.redemption-actions/);
+  assert.match(css,/\.redemption-cancel/);
+});
+
 test("daily tasks are connected to settings, challenge navigation and server actions", async () => {
   const [home, route, css] = await Promise.all([
     readFile(new URL("../app/star-home.tsx", import.meta.url), "utf8"),
