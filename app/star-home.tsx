@@ -747,6 +747,7 @@ export default function App({account}:{account:SignedInAccount}) {
     });
     const setIntegerValidity=useCallback((key:string,invalid:boolean)=>{setInvalidIntegerFields(current=>{const next=new Set(current);if(invalid)next.add(key);else next.delete(key);return next.size===current.size&&[...next].every(item=>current.has(item))?current:next})},[]);
     const revisionRef=useRef(0),settingsDirtyRef=useRef(false),settingsBusyRef=useRef(false),savingSettingsRef=useRef(false),savedStateRef=useRef<State|null>(null),intentTriggerRef=useRef<HTMLElement|null>(null),toastTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null),refreshPromiseRef=useRef<Promise<AppRefreshResult>|null>(null);
+    const redemptionActionRef=useRef(false);
     const mainNavigationRef=useRef<HTMLElement|null>(null);
     const settingsPanelRef=useRef<HTMLDivElement|null>(null),settingsTabButtonRefs=useRef<Partial<Record<SettingsTabKey,HTMLButtonElement>>>({}),settingsTabScrollPositions=useRef<Partial<Record<SettingsTabKey,number>>>({});
     const child = data.children.find(c => c.id === cid) || data.children[0] || emptyChild;
@@ -1046,21 +1047,58 @@ export default function App({account}:{account:SignedInAccount}) {
     }
     function removeEntry(e: Entry) { if(e.sourceType==="daily_task")return say("每日任務紀錄請到「任務挑戰」撤銷，星星會同步修正");persist({ ...data, entries: data.entries.filter(x => x.id !== e.id),specialRewards:e.type==="special"&&e.status!=="pending"?specialStock(data.specialRewards,e.title,-e.amount):data.specialRewards }); }
     function approveEntry(e:Entry){persist({...data,entries:data.entries.map(x=>x.id===e.id?{...x,status:"completed"}:x),specialRewards:e.type==="special"?specialStock(data.specialRewards,e.title,e.amount):data.specialRewards})}
-    function confirmRedemption(red:Redeem){const special=red.source==="special",item=data.specialRewards.find(x=>x.name===red.reward),cost=special?0:positiveInt(red.cost),balance=calculateChildStarBalance(data.entries,data.redemptions,red.childId);if(special&&(!item||item.stock<1))return say("特殊獎勵庫存不足");if(!special&&balance.total<cost)return say("星星不足，無法確認");persist({...data,redemptions:data.redemptions.map(x=>x.id===red.id?{...x,status:"completed",cost}:x),specialRewards:special?specialStock(data.specialRewards,red.reward,-1):data.specialRewards})}
-    async function cancelRedemption(red:Redeem){
-        if(redemptionBusy||red.status!=="pending")return;
-        const actionLabel=role==="家長"?"刪除":"取消";
-        if(!window.confirm(`確定${actionLabel}「${red.reward}」的兌換申請？\n這筆申請尚未扣除星星。`))return;
+    async function confirmRedemption(red:Redeem) {
+        if (redemptionActionRef.current || red.status !== "pending") return;
+        redemptionActionRef.current = true;
         setRedemptionBusy(red.id);
-        try{
-            const response=await authenticatedFetch("/api/state",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"cancel_redemption",recordId:red.id,childId:red.childId})}),result=await response.json();
-            if(!response.ok)throw new Error(result.error||"取消兌換申請失敗");
+        try {
+            const response = await authenticatedFetch("/api/state", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    action: "confirm_redemption",
+                    recordId: red.id,
+                    childId: red.childId,
+                    password
+                })
+            });
+            const result = await response.json().catch(() => null);
+            if (!response.ok || !result?.state) throw new Error(result?.error || (response.status >= 500 ? "伺服器暫時無法完成確認，請稍後重試；同一筆不會重複扣星" : "兌換確認失敗，請重新整理後再試"));
             applyServerPayload(result);
-            say(role==="家長"?"已刪除兌換申請":"已取消兌換申請");
-        }catch(error){
+            say("兌換已確認");
+        } catch (error) {
+            say(error instanceof Error && error.name !== "TypeError" ? error.message : "連線中斷，尚未取得確認結果；可重試同一筆，不會重複扣星");
+        } finally {
+            redemptionActionRef.current = false;
+            setRedemptionBusy("");
+        }
+    }
+    async function cancelRedemption(red:Redeem) {
+        if (redemptionActionRef.current || red.status !== "pending") return;
+        const actionLabel = role === "家長" ? "刪除" : "取消";
+        if (!window.confirm(`確定${actionLabel}「${red.reward}」的兌換申請？\n這筆申請尚未扣除星星。`)) return;
+        redemptionActionRef.current = true;
+        setRedemptionBusy(red.id);
+        try {
+            const response = await authenticatedFetch("/api/state", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    action: "cancel_redemption",
+                    recordId: red.id,
+                    childId: red.childId
+                })
+            }), result = await response.json();
+            if (!response.ok) throw new Error(result.error || "取消兌換申請失敗");
+            applyServerPayload(result);
+            say(role === "家長" ? "已刪除兌換申請" : "已取消兌換申請");
+        } catch (error) {
             await reloadState();
-            say(error instanceof Error?error.message:"取消兌換申請失敗");
-        }finally{setRedemptionBusy("")}
+            say(error instanceof Error ? error.message : "取消兌換申請失敗");
+        } finally {
+            redemptionActionRef.current = false;
+            setRedemptionBusy("");
+        }
     }
     function addOfficialTasks(configs:OfficialTaskAddConfig[]){
         const instant=new Date().toISOString(),customStart=Math.max(-1,...data.dailyTasks.map(task=>task.customOrder??task.sortOrder))+1;

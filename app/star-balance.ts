@@ -166,8 +166,19 @@ export function calculateChildStarBalance(entries: StarBalanceEntryLike[], redem
     return { childId, added, deducted, redemptionSpent, rawTotal, total: Math.max(0, rawTotal), lines };
 }
 
+export function childStarTotal(entries: StarBalanceEntryLike[], redemptions: StarBalanceRedemptionLike[], childId: string) {
+    let total = 0;
+    for (const entry of entries) {
+        if (entry.childId !== childId || !isEffectiveStarRecord(entry)) continue;
+        if (entry.type === "star") total += finiteInteger(entry.amount);
+        else if (entry.type === "deduct") total -= finiteInteger(entry.amount);
+    }
+    for (const redemption of redemptions) if (redemption.childId === childId && isCompletedStarRedemption(redemption)) total -= redemptionStarCost(redemption);
+    return Math.max(0, total);
+}
+
 export function reconcileChildStarBalances<T extends { id: string; stars?: unknown }>(children: T[], entries: StarBalanceEntryLike[], redemptions: StarBalanceRedemptionLike[]): Array<T & { stars: number }> {
-    return children.map(child => ({ ...child, stars: calculateChildStarBalance(entries, redemptions, child.id).total }));
+    return children.map(child => ({ ...child, stars: childStarTotal(entries, redemptions, child.id) }));
 }
 
 export function likelyMissingBalanceLine(report: ChildStarBalance, cachedTotal: number) {

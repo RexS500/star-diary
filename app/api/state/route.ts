@@ -1,3 +1,4 @@
+import { RedemptionError, confirmStoredRedemption } from "../../redemption-service";
 import { env } from "cloudflare:workers";
 import {
     addCalendarDays,
@@ -702,6 +703,32 @@ export async function POST(req: Request) {
             return Response.json(accessPayload(result.state, result.revision, family, permissions));
         }
 
+        if (body.action === "confirm_redemption") {
+            requireFamilyManager(family);
+            if (!body.recordId || !body.childId) throw new ApiError("兌換申請資料不完整", 400);
+            const result = await confirmStoredRedemption({
+                db: env.DB,
+                familyId,
+                childId: body.childId,
+                recordId: body.recordId,
+                password: body.password || "",
+                verifyPassword: verifySecret
+            });
+            await recordOperationalEvent({
+                eventType: "redemption_completed",
+                familyId,
+                userId: family.user.id,
+                amount: result.redemption.cost || 0,
+                source: result.redemption.source || "star",
+                dedupeKey: `state-redemption:${familyId}:${body.recordId}:completed`,
+                occurredAt: result.redemption.completedAt
+            });
+            return new Response(`{"ok":true,"state":${result.state},"revision":${result.revision}}`, { headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store"
+            } });
+        }
+
         if (body.action === "cancel_redemption") {
             if (!body.recordId || !body.childId) throw new ApiError("兌換申請資料不完整", 400);
             await assertChildPermission(family, body.childId, "operate");
@@ -956,6 +983,7 @@ export async function POST(req: Request) {
         return Response.json(accessPayload(saved.state, saved.revision, family, permissions));
     } catch (error) {
         if (error instanceof FamilyAccessError) return familyAccessErrorResponse(error);
+        if (error instanceof RedemptionError) return Response.json({error: error.message}, {status: error.status, headers: {"Cache-Control":"no-store"}});
         if (!(error instanceof ApiError) || error.status >= 500) {
             await recordOperationalError({
                 category: "state_api_error",
