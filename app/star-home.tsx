@@ -44,6 +44,7 @@ import { EVERY_DAY, WEEKDAYS, WEEKDAY_OPTIONS, WEEKEND, normalizeWeekdays, weekd
 import { calculateChildStarBalance, childStarTotal, logStarBalanceDebug, reconcileChildStarBalances, redemptionStarCost } from "./star-balance";
 import { AccountManagement } from "./account-management";
 import { APP_DATA_REFRESH_EVENT, type AppDataRefreshDetail, type AppRefreshResult } from "./app-refresh";
+import { PwaUpdateSlot } from "./pwa-manager";
 import { PullToRefresh } from "./pull-to-refresh";
 import { encodeCanvasAsStoredWebp, prepareImageForCrop } from "./client-image-processing";
 import {
@@ -480,7 +481,7 @@ function ParentSecuritySettings({passwordSet,security,onPayload,onMessage}:{pass
         setSecurityCurrentPassword("");setQuestionType(savedQuestion);setCustomQuestion(security.questionType==="custom"?security.questionText:"");setAnswer("");setConfirmAnswer("");setHint(security.hint||"");setSecurityError("");setEditingSecurity(!security.configured);
     }
     return <>
-        <section className="settings-card parent-password-card"><h2>{passwordSet?"🔐 修改家長密碼":"🔐 設定家長密碼"}</h2>
+        <section className="settings-card parent-password-card" data-update-dirty={Boolean(currentPassword||newPassword||confirmPassword)} data-update-busy={busy}><h2>{passwordSet?"🔐 修改家長密碼":"🔐 設定家長密碼"}</h2>
             {passwordSet&&<SecretField label="原始密碼" name="current-parent-password" value={currentPassword} onChange={setCurrentPassword} autoComplete="current-password" disabled={busy}/>}
             <SecretField label="新密碼" name="new-parent-password" value={newPassword} onChange={setNewPassword} autoComplete="new-password" disabled={busy}/>
             <SecretField label={passwordSet?"確認新密碼":"確認密碼"} name="confirm-parent-password" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" disabled={busy}/>
@@ -491,7 +492,7 @@ function ParentSecuritySettings({passwordSet,security,onPayload,onMessage}:{pass
                 <button type="button" className="primary security-submit" disabled={busy} onClick={()=>void (passwordSet?changePassword():setInitialPassword())}>{busy?(passwordSet?"更新中…":"設定中…"):passwordSet?"確認更新":"確認設定"}</button>
             </div>
         </section>
-        <section className="settings-card parent-recovery-card"><h2>🔑 忘記密碼設定</h2>
+        <section className="settings-card parent-recovery-card" data-update-dirty={editingSecurity && Boolean(securityCurrentPassword||answer||confirmAnswer||questionType!==defaultQuestion||customQuestion!==(security.questionType==="custom"?security.questionText:"")||hint!==(security.hint||""))}><h2>🔑 忘記密碼設定</h2>
             {passwordSet&&security.configured&&!editingSecurity?<div className="security-summary"><span>目前安全問題</span><strong>{security.questionText}</strong>{security.hint&&<small>提示：{security.hint}</small>}<button type="button" className="secondary-security-button" onClick={()=>setEditingSecurity(true)}>修改安全提示問題</button></div>:<>
                 {!passwordSet&&<p className="legacy-security-notice">請先完成上方的家長密碼設定，再設定忘記密碼的安全提示問題。</p>}
                 {passwordSet&&!security.configured&&<p className="legacy-security-notice">尚未設定忘記密碼的安全提示問題。請立即設定，日後才能自行重設密碼。</p>}
@@ -657,7 +658,7 @@ function WeeklyRedemptionTable({label,range,items}:{label:string;range:string;it
 function EmptyFamilyOnboarding({account,onCreate,onMessage}:{account:SignedInAccount;onCreate:(name:string)=>Promise<boolean>;onMessage:(message:string)=>void}){
     const [name,setName]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[showAccount,setShowAccount]=useState(false);
     async function submit(){const clean=name.trim();if(!clean){setError("請輸入孩子姓名");return}setBusy(true);setError("");try{if(!await onCreate(clean))setError("建立失敗，請檢查網路後再試")}finally{setBusy(false)}}
-    return <main className="family-onboarding-page"><header className="onboarding-account-bar"><div>{account.image&&<img src={account.image} alt="" referrerPolicy="no-referrer"/>}<span><strong>{account.name||"Google 使用者"}</strong><small>{account.email}</small></span></div><button type="button" onClick={()=>void signOut({callbackUrl:"/"})}>登出</button></header>{showAccount?<section className="onboarding-account-management"><button type="button" className="onboarding-account-management-back" onClick={()=>setShowAccount(false)}>← 返回建立孩子</button><AccountManagement onMessage={message=>{setError(message);onMessage(message)}}/></section>:<section className="family-onboarding-card"><img src="/star-diary-logo.jpg" alt="" width={92} height={92}/><p className="eyebrow">WELCOME TO STAR DIARY</p><h1>建立你的家庭日記</h1><p>這是全新的空白家庭。先加入第一位孩子，之後即可設定任務、星星與獎品。</p><label>孩子姓名<input value={name} maxLength={40} autoFocus autoComplete="off" placeholder="例如：Vanessa" onChange={event=>{setName(event.target.value);setError("")}} onKeyDown={event=>{if(event.key==="Enter")void submit()}}/></label>{error&&<p className="account-login-error" role="alert">{error}</p>}<button type="button" className="primary" disabled={busy} onClick={()=>void submit()}>{busy?"建立中…":"開始使用星星日記"}</button><button type="button" className="empty-family-account-button" onClick={()=>setShowAccount(true)}>帳號管理／刪除空白家庭</button></section>}</main>;
+    return <main className="family-onboarding-page" data-update-dirty={!!name} data-update-busy={busy}><header className="onboarding-account-bar"><div>{account.image&&<img src={account.image} alt="" referrerPolicy="no-referrer"/>}<span><strong>{account.name||"Google 使用者"}</strong><small>{account.email}</small></span></div><button type="button" onClick={()=>void signOut({callbackUrl:"/"})}>登出</button></header>{showAccount?<section className="onboarding-account-management"><button type="button" className="onboarding-account-management-back" onClick={()=>setShowAccount(false)}>← 返回建立孩子</button><AccountManagement onMessage={message=>{setError(message);onMessage(message)}}/></section>:<section className="family-onboarding-card"><img src="/star-diary-logo.jpg" alt="" width={92} height={92}/><p className="eyebrow">WELCOME TO STAR DIARY</p><h1>建立你的家庭日記</h1><p>這是全新的空白家庭。先加入第一位孩子，之後即可設定任務、星星與獎品。</p><label>孩子姓名<input value={name} maxLength={40} autoFocus autoComplete="off" placeholder="例如：Vanessa" onChange={event=>{setName(event.target.value);setError("")}} onKeyDown={event=>{if(event.key==="Enter")void submit()}}/></label>{error&&<p className="account-login-error" role="alert">{error}</p>}<button type="button" className="primary" disabled={busy} onClick={()=>void submit()}>{busy?"建立中…":"開始使用星星日記"}</button><button type="button" className="empty-family-account-button" onClick={()=>setShowAccount(true)}>帳號管理／刪除空白家庭</button></section>}</main>;
 }
 
 function FamilyLoadError({account,onRetry}:{account:SignedInAccount;onRetry:()=>Promise<boolean>}){
@@ -1091,7 +1092,8 @@ export default function App({account}:{account:SignedInAccount}) {
         ...(role==="家長"?[{label:"管理",icon:"⚙",pages:["家庭設定","帳號管理"]}]:account.role==="child"?[{label:"帳號",icon:"⚙",pages:["帳號管理"]}]:[])
     ];
     const group=groups.find(item=>item.pages.includes(tab));
-    return <main className={`journal-app${showSettingsSaveBar?" has-settings-save-bar":""}${keyboardOpen?" keyboard-open":""}`}>
+    return <main className={`journal-app${showSettingsSaveBar?" has-settings-save-bar":""}${keyboardOpen?" keyboard-open":""}`}
+        data-update-dirty={hasUnsavedChanges || invalidIntegerFields.size>0} data-update-busy={busy || checking || refreshingData}>
         <PullToRefresh onRefresh={refreshAllData}/>
         <header className="topbar">
             <button type="button" className="brand" aria-label="返回首頁｜星星日記" onClick={event => goTab("首頁",event.currentTarget)}><img className="brand-logo" src="/star-diary-logo.jpg" alt="" width={48} height={48}/><span className="brand-label">星星日記</span></button>
@@ -1104,6 +1106,7 @@ export default function App({account}:{account:SignedInAccount}) {
             <div className="role-switch">{account.role!=="child"&&<button className={role === "家長" ? "on" : ""} aria-pressed={role==="家長"} onClick={enterParent}>家長</button>}<button aria-pressed={role==="孩子"} className={role === "孩子" ? "on" : ""} onClick={event=>switchToChildMode(event.currentTarget)}>孩子</button></div><div className="signed-in-account">{account.image?<img src={account.image} alt="" referrerPolicy="no-referrer"/>:<span aria-hidden="true">G</span>}<div><strong>{account.name||"Google 使用者"}</strong><small>{account.email}</small></div><button type="button" onClick={()=>{setPassword("");setData(fallback);setCid("");setLoading(true);void signOut({callbackUrl:"/?switch=1"})}}>切換帳號</button></div>
         </header>
         <section className="shell">
+        <PwaUpdateSlot/>
         {syncWarning&&<p className="sync-warning" role="status">連線暫時中斷，畫面可能是舊資料。請重新整理。</p>}
         <div className="hello"><div><p className="eyebrow">{role}模式 · {child.name}</p><h1>{tab === "首頁" ? `嗨，${child.name}！今天也很棒 👋` : tab}</h1><p>{account.role==="child"?canOperateSelectedChild?"你可以查看並操作這位孩子的任務與兌換。":"你可以查看這位孩子，但操作需由家長授權。":"每位孩子都有自己的星星與完整紀錄。"}</p></div><label className="child-pill"><Avatar c={child}/><select aria-label="切換孩子" value={cid} onChange={event => requestChildChange(event.target.value,event.currentTarget)}>{data.children.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label></div>
         {group&&group.pages.length>1&&<nav className="journal-secondary" aria-label={group.label+"分類"}>{group.pages.map(page=><button key={page} aria-current={page===tab?"page":undefined} onClick={event=>goTab(page,event.currentTarget)}>{page}</button>)}</nav>}

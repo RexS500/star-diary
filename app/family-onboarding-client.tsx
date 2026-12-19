@@ -84,7 +84,7 @@ function NewFamilyOnboarding({ account }: { account: SignedInUser }) {
     }
   }
 
-  return <main className="family-onboarding-page">
+  return <main className="family-onboarding-page" data-update-dirty={familyName !== suggestedName || !!childName || childGender !== "boy" || step > 1} data-update-busy={busy}>
     <AccountBar account={account}/>
     <section className="family-onboarding-card new-family-wizard" aria-busy={busy}>
       <img src="/star-diary-logo.jpg" alt="" width={92} height={92}/>

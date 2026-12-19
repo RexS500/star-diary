@@ -41,5 +41,5 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({children}:{children:React.ReactNode}) {
-  return <html lang="zh-Hant"><head><meta name="theme-color" content="#2563a6"/><meta name="mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/><meta name="apple-mobile-web-app-title" content="星星日記"/></head><body>{children}<SiteFooter/><PwaManager/></body></html>;
+  return <html lang="zh-Hant"><head><meta name="theme-color" content="#2563a6"/><meta name="mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/><meta name="apple-mobile-web-app-title" content="星星日記"/></head><body><PwaManager>{children}<SiteFooter/></PwaManager></body></html>;
 }

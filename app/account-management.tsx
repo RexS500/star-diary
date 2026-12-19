@@ -441,7 +441,7 @@ export function AccountManagement({ onMessage }: { onMessage: (message: string) 
 
   const canManageFamily = isFamilyManager(snapshot.currentUser.role);
   const forceDeleteSummary = snapshot.familyExit.forceDeleteSummary;
-  return <div className="account-management-page">
+  return <div className="account-management-page" data-update-busy={Boolean(busy)}>
     <div className="account-management-heading"><div><p className="eyebrow">FAMILY ACCESS</p><h2>👥 帳號管理</h2><p>{canManageFamily ? "管理 Google 家庭成員、一次性邀請與 Child 可查看／可操作的孩子。" : "查看目前家庭，或安全離開家庭。"}</p></div>{canManageFamily && <button className="primary" onClick={openInvitationModal}>＋ 邀請成員</button>}</div>
     {error && <p className="account-management-alert" role="alert">{error}</p>}
 

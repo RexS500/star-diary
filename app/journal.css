@@ -249,3 +249,48 @@ body:has(.journal-app) :is(.site-footer,.pwa-manager) { margin-left:212px; }
 @media (max-width:355px) {
   .journal-app .reward-list-tools { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Update actions scroll with the page, never on top of the settings save bar. */
+.pwa-update-slot:empty { display:none; }
+.pwa-page-update {
+  padding:calc(10px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 0 max(14px,env(safe-area-inset-left));
+  width:100%; max-width:1128px; margin-inline:auto;
+}
+.pwa-update-notice {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 14px;
+  grid-template-areas:"summary actions" "notes actions" "error error";
+  align-items:center; min-width:0; margin:0 0 16px; padding:12px 16px 8px;
+  color:#533e0b; background:#fffaf0; border:1px solid #e1bd5f; border-radius:15px;
+}
+.pwa-update-summary { grid-area:summary; display:flex; align-items:baseline; gap:2px 12px; flex-wrap:wrap; }
+.pwa-update-summary strong { font-size:16px; font-weight:800; line-height:1.5; }
+.pwa-update-summary span { color:#6e5926; font:600 14px/1.5 system-ui,sans-serif; overflow-wrap:anywhere; }
+.pwa-update-notes { grid-area:notes; min-width:0; font-size:14px; }
+.pwa-update-notes summary {
+  cursor:pointer; color:#185996; width:fit-content; font-weight:700; padding:11px 0; line-height:22px; min-height:44px;
+}
+.pwa-update-notes ul { list-style:disc; padding-left:20px; margin:0 0 8px; }
+.pwa-update-notes li, .pwa-update-notes p { margin:0 0 4px; line-height:1.6; overflow-wrap:anywhere; }
+.pwa-update-notice .pwa-update-error { grid-area:error; color:#972b20; font-size:14px; margin:6px 0; }
+.pwa-update-actions { grid-area:actions; display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.pwa-update-actions button {
+  border-radius:10px; background:#fff; border:1px solid #c3d1e0; color:#465c74;
+  min-height:44px; padding:8px 14px; font-weight:700; font-size:15px; line-height:1.4;
+}
+.pwa-update-actions button:last-child { color:#fff; background:#185996; border-color:#185996; }
+.pwa-update-actions button:disabled { cursor:wait; opacity:.65; }
+.pwa-update-notice :is(summary,button):focus-visible { outline:3px solid #357bcc; outline-offset:2px; }
+@media (max-width:700px) {
+  .pwa-update-notice {
+    grid-template-areas:"summary notes" "expanded expanded" "error error" "actions actions";
+    gap:0 8px; padding:10px 12px 12px; margin-bottom:14px;
+  }
+  .pwa-update-summary { display:grid; gap:0; }
+  .pwa-update-notes[open] { grid-area:expanded; }
+  .pwa-update-actions { margin-top:8px; }
+}
+@media (max-width:355px) {
+  .pwa-update-notice { grid-template-areas:"summary summary" "notes notes" "expanded expanded" "error error" "actions actions"; }
+  .pwa-update-actions button { padding-inline:6px; }
+}
+@media print { .pwa-update-notice { display:none; } }

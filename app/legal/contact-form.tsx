@@ -89,7 +89,7 @@ export function ContactForm() {
       <strong>✓ {feedback}</strong>
       {requestId ? <p>客服單編號：<code>{requestId}</code></p> : null}
       <button type="button" onClick={() => { setRequestId(""); void prepareForm(); }}>再送一筆</button>
-    </div> : <form onSubmit={submit}>
+    </div> : <form onSubmit={submit} data-update-dirty={fields !== initialFields} data-update-busy={status==="submitting"}>
       <label>客服分類
         <select value={fields.category} onChange={event => setFields(current => ({ ...current, category: event.target.value }))}>
           <option value="bug">Bug</option>

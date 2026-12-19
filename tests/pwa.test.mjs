@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { availableRelease, releaseKey, updateBlockReason } from "../app/pwa-update.ts";
 
 const root = new URL("../", import.meta.url);
 const read = path => readFile(new URL(path, root));
@@ -73,7 +74,10 @@ test("PWA metadata, installation guidance and automatic version checks are wired
   assert.match(layout, /launch-v2-1170x2532\.png/);
   assert.match(layout, /meta name="theme-color" content="#2563a6"/);
   assert.match(layout, /viewportFit: "cover"/);
-  assert.match(layout, /<PwaManager\/>/);
+  assert.match(layout, /<PwaManager>\{children\}<SiteFooter\/><\/PwaManager>/);
+  assert.match(home, /<\/header>\s*<section className="shell">\s*<PwaUpdateSlot\/>[\s\S]*?<div className="hello">/);
+  assert.match(manager, /createPortal\(notice,target\)/);
+  assert.doesNotMatch(manager.slice(manager.indexOf('<div className="pwa-manager">')), /<UpdateNotice|pwa-update-notice/);
   assert.match(manager, /beforeinstallprompt/);
   assert.match(manager, /加入 iPhone 主畫面/);
   assert.match(manager, /星星日記有新版本/);
@@ -94,4 +98,56 @@ test("PWA metadata, installation guidance and automatic version checks are wired
   assert.match(vite, /rev-list", "--count", "HEAD"/);
   assert.match(vite, /__STAR_DIARY_VERSION__/);
   assert.match(vite, /__STAR_DIARY_BUILD_ID__/);
+});
+
+const running = { version: "1.2.1", build: "1.2.1-build-a" };
+
+test("update banner hides for the loaded build, missing metadata and older versions", () => {
+  for (const value of [null, {}, running, {version:"1.2.1"}, {version:"1.2.0",build:"old"}, {version:"invalid"}]) {
+    assert.equal(availableRelease(value, running), null);
+  }
+  assert.equal(availableRelease({version:"1.10.0"}, running).version, "1.10.0");
+  assert.equal(availableRelease({version:"1.2.1",build:"1.2.1-build-b"}, running).version, "1.2.1");
+});
+
+test("update notes come from the announced version and snoozing is specific to its build", () => {
+  const next = {version:"1.3.0",build:"build-b",notes:["新功能","",false,null,"  "]};
+  const offer = availableRelease(next, running);
+  assert.deepEqual(offer.notes, ["新功能"]);
+  const dismissed = releaseKey(offer);
+  assert.equal(releaseKey(availableRelease({...next,notes:[]}, running)), dismissed);
+  assert.notEqual(releaseKey(availableRelease({...next,build:"build-c"}, running)), dismissed);
+  assert.deepEqual(availableRelease({version:"1.3.1"}, running).notes, []);
+});
+
+test("update guard detects editing, in-flight saves and dialogs even after a version check starts", () => {
+  let marker="";
+  const page={querySelector:selector=>marker && selector.includes(marker)};
+  assert.equal(updateBlockReason(page), "");
+  marker="data-update-dirty";
+  assert.match(updateBlockReason(page), /未儲存/);
+  marker="data-update-busy";
+  assert.match(updateBlockReason(page), /處理/);
+  for (marker of ["dialog[open]", ".modal-back", "[role=\"dialog\"]"]) assert.match(updateBlockReason(page), /視窗/);
+  marker="";
+  assert.equal(updateBlockReason(page), "");
+});
+
+test("version endpoint exposes the release notes without caching private state", async t => {
+  const packageInfo = JSON.parse(await read("package.json"));
+  globalThis.__STAR_DIARY_VERSION__ = packageInfo.version;
+  globalThis.__STAR_DIARY_BUILD_ID__ = "test-build";
+  t.after(() => {
+    delete globalThis.__STAR_DIARY_VERSION__;
+    delete globalThis.__STAR_DIARY_BUILD_ID__;
+  });
+  const { GET } = await import("../app/api/version/route.ts");
+  const response = await GET();
+  const body = await response.json();
+  assert.match(response.headers.get("Cache-Control"), /no-store/);
+  assert.deepEqual(Object.keys(body).sort(), ["build","notes","version"]);
+  assert.equal(body.version, packageInfo.version);
+  assert.equal(body.build,"test-build");
+  assert.ok(body.notes.length > 0);
+  assert.ok(body.notes.every(note => typeof note === "string" && note.trim()));
 });
