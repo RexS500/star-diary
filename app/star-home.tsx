@@ -1,8 +1,6 @@
 "use client";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { mergeJournalRows } from "./journal-patch";
-import { PendingCenter } from "./pending-center";
-import type { Selection } from "./journal-operations";
 import { signOut } from "next-auth/react";
 import { buildAnalyticsWorkbook } from "./excel-export";
 import {
@@ -854,7 +852,7 @@ export default function App({account}:{account:SignedInAccount}) {
         if(loading||loadFailed)return;
         const check=async()=>{
             if(document.visibilityState==="hidden" || syncLock.current || settingsBusyRef.current || journalLock.current ||
-                refreshPromiseRef.current || document.querySelector(".modal-back,[role='dialog'],.pending-center input:checked"))return;
+                refreshPromiseRef.current || document.querySelector(".modal-back,[role='dialog']"))return;
             if(taipeiDateKey()===todayKey&&Date.now()-lastCheck.current<12000)return;
             syncLock.current=true;
             try{await loadFromEffect(true)}finally{syncLock.current=false}
@@ -925,7 +923,7 @@ export default function App({account}:{account:SignedInAccount}) {
             if(response.status===403){setPassword("");setRole("孩子");setData(fallback);setLoadFailed(true);return null}
             const result=await response.json();
             if(!response.ok||!result.state)throw new Error(result.error||"無法讀取資料");
-            if(serial!==requestSerial.current||background&&(settingsBusyRef.current||journalLock.current||document.querySelector(".modal-back,[role='dialog'],.pending-center input:checked")))return null;
+            if(serial!==requestSerial.current||background&&(settingsBusyRef.current||journalLock.current||document.querySelector(".modal-back,[role='dialog']")))return null;
             if(!applyServerPayload(result))return null;
             lastTag.current=response.headers.get("ETag")||"";
             setSyncWarning(false);if(taipeiDateKey()!==todayKey){setTaskConfirm(null);setCurrentDefinitionConfirm(null)}setTodayKey(taipeiDateKey());setLoadFailed(false);
@@ -1005,9 +1003,6 @@ export default function App({account}:{account:SignedInAccount}) {
             return false;
         }finally{journalLock.current=false;setJournalBusy(false)}
     }
-    function approvePending(items:Selection[]){
-        return sendOperation({action:"approve_pending",items,password,expectedRevision:revisionRef.current},`已確認 ${items.length} 筆待辦`);
-    }
     function editSettings(update:State|((current:State)=>State)){setData(current=>typeof update==="function"?(update as (value:State)=>State)(current):update)}
     function restoreSettingsSnapshot(showToast=true){const snapshot=savedStateRef.current;if(!snapshot)return null;setData(current=>applyEditableSettings(current,snapshot));setInvalidIntegerFields(new Set());setIntegerResetSignal(value=>value+1);settingsDirtyRef.current=false;setCid(current=>snapshot.children.some(item=>item.id===current)?current:(snapshot.children[0]?.id||current));if(showToast)say("已取消未儲存的變更");return snapshot}
     function performSettingsIntent(intent:SettingsIntent,availableState:State=data){
@@ -1079,7 +1074,7 @@ export default function App({account}:{account:SignedInAccount}) {
         {syncWarning&&<p className="sync-warning" role="status">連線暫時中斷，畫面可能是舊資料。請重新整理。</p>}
         <div className="hello"><div><p className="eyebrow">{role}模式 · {child.name}</p><h1>{tab === "首頁" ? `嗨，${child.name}！今天也很棒 👋` : tab}</h1><p>{account.role==="child"?canOperateSelectedChild?"你可以查看並操作這位孩子的任務與兌換。":"你可以查看這位孩子，但操作需由家長授權。":"每位孩子都有自己的星星與完整紀錄。"}</p></div><label className="child-pill"><Avatar c={child}/><select aria-label="切換孩子" value={cid} onChange={event => requestChildChange(event.target.value,event.currentTarget)}>{data.children.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label></div>
         {group&&group.pages.length>1&&<nav className="journal-secondary" aria-label={group.label+"分類"}>{group.pages.map(page=><button key={page} aria-current={page===tab?"page":undefined} onClick={event=>goTab(page,event.currentTarget)}>{page}</button>)}</nav>}
-    {tab === "首頁" && <>{role==="家長"&&<PendingCenter key={revisionRef.current} data={data} busy={busy} approve={approvePending}/>}<section className="hero-grid"><article className="balance-card"><p>我的星星</p><div className="big-star"><span>★</span><strong>{childBalance.total}</strong></div><small>每一次努力，都值得被看見</small></article>{account.role!=="child"&&<>{QuickTemplateHomeCard()}<article className="quick-card"><p>新增紀錄</p><strong>今天發生什麼事？</strong><div><button onClick={() => setRecord(true)}><span>＋★</span>加星／扣星／特殊</button></div></article></>}</section><Title text="最近紀錄"/>{Entries()}{entryRows.length>10&&<button className="journal-more" onClick={()=>goTab("星星紀錄")}>查看全部 {entryRows.length} 筆紀錄</button>}</>}
+    {tab === "首頁" && <><section className="hero-grid"><article className="balance-card"><p>我的星星</p><div className="big-star"><span>★</span><strong>{childBalance.total}</strong></div><small>每一次努力，都值得被看見</small></article>{account.role!=="child"&&<>{QuickTemplateHomeCard()}<article className="quick-card"><p>新增紀錄</p><strong>今天發生什麼事？</strong><div><button onClick={() => setRecord(true)}><span>＋★</span>加星／扣星／特殊</button></div></article></>}</section><Title text="最近紀錄"/>{Entries()}{entryRows.length>10&&<button className="journal-more" onClick={()=>goTab("星星紀錄")}>查看全部 {entryRows.length} 筆紀錄</button>}</>}
     {tab === "任務挑戰" && TaskChallenge()}
     {tab === "星星紀錄" && <><div className="record-tools"><span>{role==="家長"?"新增時可指定今天或過去的發生時間":"日期與時間會自動記錄"}</span>{role === "家長" && <button className="primary" onClick={() => setRecord(true)}>＋ 新增紀錄</button>}</div>{Entries()}{loadMore(entryRows.length)}</>}
     {tab === "星星寶庫" && <><div className="reward-top"><div><span>★</span><p>{child.name}目前有 <b>{childBalance.total}</b> 顆星星</p></div></div>{!canOperateSelectedChild&&<p className="child-readonly-notice">此帳號只有查看權限；兌換需由家長授予「可操作」。</p>}<Title text="星星獎品"/><div className="reward-grid">{data.rewards.map(r => {const cost=positiveInt(r.cost);return <article className="reward-card" key={r.id}><div className="reward-icon">{r.image?<img src={r.image} alt={r.name}/>:r.icon}</div><h3>{r.name}</h3><p><span>★</span> {cost} 顆</p><button disabled={!canOperateSelectedChild||childBalance.total<cost||busy} onClick={() => { if(!canOperateSelectedChild)return say("這位孩子目前只有查看權限");if (childBalance.total < cost)return say(`星星不足，還差 ${cost - childBalance.total} 顆`); setRedeem({...r,cost,source:"star"}); }}>{childBalance.total<cost?`還差 ${cost-childBalance.total} 顆`:"使用星星兌換"}</button></article>})}</div><Title text="特殊獎勵倉庫"/><p className="warehouse-note">獲得特殊獎勵會自動進貨；家長確認兌換後出貨，庫存為 0 時自動下架。</p><div className="reward-grid">{data.specialRewards.filter(r=>r.stock>0).map(r=><article className="reward-card special-card" key={r.id}><div className="reward-icon">{r.image?<img src={r.image} alt={r.name}/>:r.icon}</div><h3>{r.name}</h3><p>庫存 <b>{r.stock}</b> 個</p><button disabled={!canOperateSelectedChild} onClick={()=>{if(!canOperateSelectedChild)return say("這位孩子目前只有查看權限");setRedeem({...r,source:"special"})}}>{role==="家長"?"直接兌換":"申請兌換"}</button></article>)}</div>{!data.specialRewards.some(r=>r.stock>0)&&<p className="empty">目前沒有特殊獎勵庫存</p>}</>}
@@ -1217,7 +1212,14 @@ export default function App({account}:{account:SignedInAccount}) {
         if(e.sourceType==="daily_task")return say("每日任務紀錄請到「任務挑戰」撤銷，星星會同步修正");
         return sendOperation({action:"remove_entry",password,record:{id:e.id,childId:e.childId},expectedRevision:revisionRef.current},"已刪除紀錄");
     }
-    function approveEntry(e:Entry){return approvePending([{kind:"entry",id:e.id,childId:e.childId}])}
+    function approveEntry(entry: Entry) {
+        return sendOperation({
+            action: "approve_pending",
+            items: [{kind: "entry", id: entry.id, childId: entry.childId}],
+            password,
+            expectedRevision: revisionRef.current,
+        }, "已確認這筆紀錄");
+    }
     async function confirmRedemption(red:Redeem){
         if(journalLock.current||red.status!=="pending")return;
         const cost=red.source==="special"?"扣庫存 1 個":"扣 "+redemptionStarCost(red)+" 顆星";

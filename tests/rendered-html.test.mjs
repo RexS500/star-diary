@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+test("home opens on the balance and retains individual approvals without a family inbox", async () => {
+  const home = await readFile(new URL("../app/star-home.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(home, /PendingCenter|pending-center|待辦中心|全家待辦/);
+  assert.match(home, /tab === "首頁" && <><section className="hero-grid"><article className="balance-card">/);
+  assert.match(home, /entry\.status==="pending".*approveEntry\(entry\)/);
+  assert.match(home, /items: \[\{kind: "entry", id: entry\.id, childId: entry\.childId\}\]/);
+  assert.match(home, /confirmRedemption\(x\)/);
+  assert.match(home, /runTaskAction\(item,"approve"\)/);
+});
+
 test("Star Diary keeps its production metadata and application shell", async () => {
   const [layout, page, home] = await Promise.all([
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
