@@ -62,7 +62,9 @@ export function PwaManager() {
 
     if(!("serviceWorker" in navigator))return()=>{window.removeEventListener("beforeinstallprompt",beforeInstall);window.removeEventListener("appinstalled",installed)};
 
+    let hadController=Boolean(navigator.serviceWorker.controller);
     const controllerChanged=()=>{
+      if(!hadController&&!updateReloadRequestedRef.current){hadController=true;return}
       if(!updateReloadRequestedRef.current){setUpdateAvailable(true);return}
       if(reloadingRef.current)return;
       reloadingRef.current=true;
@@ -81,7 +83,7 @@ export function PwaManager() {
     const register=()=>navigator.serviceWorker.register(`/sw.js?v=${encodeURIComponent(__STAR_DIARY_BUILD_ID__)}`,{scope:"/"}).then(inspectRegistration).catch(()=>setUpdateError("暫時無法檢查 App 更新，請確認網路後再試。"));
     if(document.readyState==="complete")void register();else window.addEventListener("load",register,{once:true});
 
-    const checkVersion=()=>fetch("/api/version",{cache:"no-store",headers:{"cache-control":"no-cache"}}).then(response=>response.ok?response.json():null).then(value=>{if(value?.version&&value.version!==__STAR_DIARY_VERSION__)setUpdateAvailable(true)}).catch(()=>undefined);
+    const checkVersion=()=>fetch("/api/version",{cache:"no-store",headers:{"cache-control":"no-cache"}}).then(response=>response.ok?response.json():null).then(value=>{if(value?.version&&(value.version!==__STAR_DIARY_VERSION__||value.build&&value.build!==__STAR_DIARY_BUILD_ID__))setUpdateAvailable(true)}).catch(()=>undefined);
     const visibilityChanged=()=>{if(document.visibilityState==="visible")void checkVersion()};
     void checkVersion();
     document.addEventListener("visibilitychange",visibilityChanged);
@@ -122,7 +124,7 @@ export function PwaManager() {
       </div>
     </div>}
     <div className="pwa-manager">
-      {updateAvailable&&<aside className="pwa-notice pwa-update-notice" role="status" aria-live="polite"><div><strong>星星日記有新版本</strong><span>{updateError||"按下立即更新後，才會重新載入最新版本。"}</span></div><button type="button" onClick={()=>void applyUpdate()}>立即更新</button></aside>}
+      {updateAvailable&&<aside className="pwa-notice pwa-update-notice" role="status" aria-live="polite"><div><strong>星星日記有新版本</strong><span>{updateError||"按下立即更新後，才會重新載入最新版本。"}</span></div><div className="pwa-notice-actions"><button type="button" className="pwa-dismiss" onClick={()=>setUpdateAvailable(false)}>稍後</button><button type="button" onClick={()=>void applyUpdate()}>立即更新</button></div></aside>}
       {!updateAvailable&&installEvent&&<aside className="pwa-notice pwa-install-notice" aria-label="安裝星星日記"><div><strong>安裝星星日記 App</strong><span>加入桌面後可全螢幕開啟，使用更快速。</span></div><div className="pwa-notice-actions"><button type="button" className="pwa-dismiss" onClick={dismissInstall}>稍後</button><button type="button" onClick={()=>void install()}>安裝 App</button></div></aside>}
       {!updateAvailable&&!installEvent&&showIosHelp&&<aside className="pwa-notice pwa-install-notice" aria-label="將星星日記加入 iPhone 主畫面"><div><strong>加入 iPhone 主畫面</strong><span>請點擊 Safari 的「分享」按鈕，再選擇「加入主畫面」。</span></div><button type="button" className="pwa-dismiss" onClick={dismissInstall}>知道了</button></aside>}
       <footer className="pwa-version" aria-label={`目前版本 ${__STAR_DIARY_VERSION__}`}>Version {__STAR_DIARY_VERSION__}</footer>

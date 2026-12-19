@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "./journal.css";
 import { PwaManager } from "./pwa-manager";
 import { SiteFooter } from "./site-footer";
 

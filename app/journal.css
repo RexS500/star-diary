@@ -1,0 +1,169 @@
+/* Family journal — shared interaction and spacing rules */
+.journal-app {
+  --rail: 212px;
+  --nav-bottom: 0px;
+  --journal-blue: #185996;
+  --journal-line: #d9e5f1;
+  --journal-soft: #edf5ff;
+  color: #1d3856;
+  padding-left: var(--rail);
+  min-height: 100svh;
+}
+.journal-app .shell { min-width: 0; max-width: 1200px; padding: clamp(20px,3vw,36px) clamp(16px,3vw,36px) 64px; }
+.journal-app .shell > * { min-width: 0; max-width: 100%; }
+.journal-app .hello { gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.journal-app .hello h1 { font: 800 clamp(22px,2.2vw,31px)/1.35 system-ui,sans-serif; overflow-wrap:anywhere; }
+.journal-app .hello .eyebrow { color:var(--journal-blue); font-size:14px; letter-spacing:.04em; }
+.journal-app .hello .child-pill { max-width:100%; min-height:48px; }
+.journal-app .hello .child-pill select { min-width:0; max-width: 210px; }
+.journal-app .topbar {
+  z-index: 10; display:flex; flex-direction:column; align-items:stretch;
+  position: fixed; inset:0 auto 0 0; width:var(--rail); height:auto; overflow:auto;
+  background:#fff; border:0; border-right:1px solid var(--journal-line);
+  padding: calc(20px + env(safe-area-inset-top)) 14px calc(20px + env(safe-area-inset-bottom));
+  gap:16px;
+}
+.journal-app .topbar .brand { justify-content:center; min-height:46px; padding:0; }
+.journal-app .topbar .main-navigation {
+  width:100%; display:flex; flex-direction:column; align-items:stretch;
+  order:0; flex:0 0 auto; gap:6px; padding:0; overflow:visible; touch-action:auto;
+}
+.journal-app .main-navigation button, .journal-app .nav-data-refresh {
+  display:flex; align-items:center; justify-content:flex-start; gap:13px;
+  padding:10px 16px; border-radius:13px; min-height:48px;
+  color:#496581; font-size:16px; white-space:nowrap;
+}
+.journal-app .main-navigation button span, .journal-app .nav-data-refresh span {
+  display:inline-grid; place-items:center; width:24px; height:24px; font:600 23px/1 system-ui,sans-serif;
+}
+.journal-app .topbar .main-navigation button.active { background:var(--journal-blue); color:#fff; box-shadow:0 3px 9px #174b8121; }
+.journal-app .topbar .nav-data-refresh { border:none!important; font-size:14px; flex:none; }
+.journal-app .topbar .role-switch { display:flex; justify-content:center; margin: auto 0 0; gap:2px; background:#edf2f9; }
+.journal-app .role-switch button { padding:7px; flex:1; min-width:44px; min-height:44px; }
+.journal-app .role-switch .on { background:white; color:var(--journal-blue); box-shadow:0 1px 5px #1b518422; }
+.journal-app .topbar .signed-in-account { margin:0; flex-wrap:wrap; width:100%; min-width:0; max-width:none; justify-content:center; }
+.journal-app .signed-in-account div { min-width:0; flex:1; }
+.journal-app .signed-in-account small,.journal-app .signed-in-account strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.journal-app .signed-in-account button { width:100%; min-height:44px; padding-inline:5px; }
+.journal-app .journal-secondary { display:flex; gap:6px; margin-bottom:20px; padding:4px; width:fit-content; border-radius:15px; background:#e6eef8; }
+.journal-secondary button { min-height:44px; border:0; border-radius:11px; color:#405e7d; padding:8px 18px; font-weight:700; }
+.journal-secondary [aria-current] { background:#fff; color:var(--journal-blue); box-shadow:0 2px 6px #2b53841c; }
+.journal-app .settings-tabs-shell { top: max(8px,env(safe-area-inset-top)); }
+.journal-app .settings-save-bar { left:var(--rail); bottom:var(--nav-bottom); }
+.journal-app .toast { bottom:calc(18px + var(--nav-bottom) + env(safe-area-inset-bottom)); pointer-events:none; width:max-content; }
+.journal-app .settings-grid, .journal-app .hero-grid, .journal-app .reward-grid { min-width:0; }
+.journal-app .hero-grid > *, .journal-app .reward-grid > *, .journal-app .entry-copy { min-width:0; overflow-wrap:anywhere; }
+.journal-app .entries article { gap:12px; flex-wrap:wrap; }
+.journal-app .entries article .entry-copy { flex:1 1 120px; }
+.journal-app .entries article small { font-size:13px; }
+.journal-app .entry-tools summary { cursor:pointer; min-width:44px; min-height:44px; padding:10px; list-style:none; color:#47668a; text-align:center; }
+.entry-tools summary::-webkit-details-marker { display:none; }
+.entry-tools[open] { display:flex; align-items:center; }
+.journal-app .journal-more { display:block; margin:16px auto; padding:10px 20px; border-radius:12px; border:1px solid #bdd3e9; background:white; color:var(--journal-blue); font-weight:700; }
+.journal-app .sync-warning { color:#8d4309; background:#fff2d7; padding:12px; margin-bottom:14px; border-radius:10px; }
+.journal-app .pending-clear { font-size:14px; color:#2c705e; margin:0 0 16px; }
+.pending-center { border:1px solid #bfd6ee; background:white; border-radius:20px; padding:16px 20px; margin-bottom:20px; }
+.pending-center header, .pending-center footer { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.pending-center h2 { flex:1; font-size:19px; margin:0; font-weight:800; }
+.pending-center h2 span { border-radius:20px; font-size:15px; color:var(--journal-blue); background:#e8f3ff; padding:3px 9px; }
+.pending-center select, .pending-center header button { border-radius:10px; background:var(--journal-soft); color:#174779; padding:7px 12px; font-weight:700; width:auto; max-width:100%; border:0; }
+.pending-list { margin:12px 0; max-height:min(340px,44svh); overflow:auto; overscroll-behavior:contain; border-block:1px solid #deebf6; }
+.pending-list label { display:flex; align-items:center; cursor:pointer; gap:12px; margin:0; padding:11px 6px; color:#254767; }
+.pending-list label + label { border-top:1px solid #eef2f7; }
+.pending-list label:has(input:checked) { background:#eff7ff; }
+.pending-list input[type="checkbox"] { appearance:auto; width:22px; height:22px; min-height:22px; flex:none; margin:0; padding:0; accent-color:#175c9f; }
+.pending-list label span,.pending-center footer span { flex:1; overflow-wrap:anywhere; min-width:0; }
+.pending-list label small { display:block; margin-top:3px; color:#5b7086; font-size:13px; }
+.pending-center footer span { font-size:14px; color:#3a5b7a; line-height:1.6; }
+.journal-app :is(button,select,.upload,.settings-tab,.edit-list button),.pwa-manager button,.legal-contact-form button { min-height:44px; }
+.journal-app :is(button,select):disabled { cursor:default; }
+.journal-app .reward-card button:disabled { background:#e6eef6; color:#4f647b; opacity:1; }
+.journal-app :is(button,a,summary,select,input):focus-visible,.account-login-page button:focus-visible,.legal-main :focus-visible { outline:3px solid #357bcc; outline-offset:3px; }
+.journal-app .modal { max-height:calc(100dvh - 40px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); overflow:auto; }
+.journal-app .modal .close { min-width:44px; min-height:44px; }
+body:has(.journal-app) :is(.site-footer,.pwa-manager) { margin-left:212px; }
+.pwa-manager .pwa-notice { position:static; margin:12px auto; width:min(660px,calc(100% - 28px)); box-shadow:none; }
+.pwa-manager .pwa-notice-actions { flex-wrap:wrap; }
+.legal-main .legal-contact-form { margin-block:20px; scroll-margin-top:20px; }
+.legal-main .legal-contact-form :is(input,textarea,select) { font-size:16px; }
+.account-login-page .login-choice p { font-size:15px; }
+.account-login-page .login-choice h2 { font-size:19px; }
+.account-login-page .login-choice button { min-height:48px; }
+@media (min-width:701px) and (max-width:1099px) {
+  .journal-app { --rail:92px; }
+  body:has(.journal-app) :is(.site-footer,.pwa-manager) { margin-left:92px; }
+  .journal-app .topbar { gap:10px; padding:calc(12px + env(safe-area-inset-top)) 8px 14px; }
+  .journal-app .brand-label,.journal-app .topbar .signed-in-account :is(div,span,img) { display:none; }
+  .journal-app .topbar .main-navigation button,.journal-app .topbar .nav-data-refresh { flex-direction:column; padding:8px 2px; gap:3px; font-size:14px; }
+  .journal-app .nav-data-refresh b { font-size:12px; }
+  .journal-app .topbar .role-switch { flex-direction:column; }
+  .journal-app .shell { padding-inline:18px; }
+  .journal-app .hero-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .journal-app .hero-grid .week-card { grid-row:span 2; }
+  .journal-app .settings-grid, .journal-app .daily-task-settings-fields { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:700px) {
+  .journal-app { --rail:0px; --nav-bottom:calc(68px + env(safe-area-inset-bottom)); }
+  body:has(.journal-app) :is(.site-footer,.pwa-manager) { margin-left:0; }
+  body:has(.journal-app) .pwa-manager { padding-bottom:calc(80px + env(safe-area-inset-bottom)); z-index:4; }
+  .journal-app .topbar { position:static; flex-direction:row; align-items:center; gap:6px; width:100%; overflow:visible; padding:calc(8px + env(safe-area-inset-top)) 10px 8px; border:0; border-bottom:1px solid var(--journal-line); }
+  .journal-app .topbar .brand { margin-right:auto; }
+  .journal-app .brand-label,.journal-app .topbar .signed-in-account :is(div,span,img),.journal-app .nav-data-refresh b { display:none; }
+  .journal-app .brand-logo { height:40px; width:40px; }
+  .journal-app .topbar .role-switch { flex:0 0 auto; margin:0; }
+  .journal-app .topbar .role-switch button { padding-inline:8px; font-size:14px; }
+  .journal-app .topbar .signed-in-account { width:auto; flex:none; }
+  .journal-app .signed-in-account button { font-size:13px; padding-inline:7px; white-space:nowrap; }
+  .journal-app .topbar .nav-data-refresh { min-width:44px; justify-content:center; padding:8px; }
+  .journal-app .topbar .main-navigation {
+    z-index:11; position:fixed; inset:auto 0 0; gap:3px; background:#fff; box-shadow:0 -3px 18px #193d6212;
+    border-top:1px solid #d3e2f1; padding:5px 8px calc(5px + env(safe-area-inset-bottom)); flex-direction:row;
+    justify-content:space-around; min-height:var(--nav-bottom);
+  }
+  .journal-app .topbar .main-navigation button { flex:1 1 0; min-width:0; padding:4px 0; flex-direction:column; font-size:13px; justify-content:center; gap:2px; }
+  .journal-app.keyboard-open .topbar .main-navigation { display:none; }
+  .journal-app .shell { padding:18px 14px 30px; }
+  .journal-app.has-settings-save-bar .shell { padding-bottom:calc(195px + var(--nav-bottom)); }
+  .journal-app .journal-secondary { width:100%; }
+  .journal-secondary button { flex:1; padding-inline:6px; }
+  .journal-app .hero-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+  .journal-app .hero-grid article { padding:16px; }
+  .journal-app .hello { margin-bottom:14px; }
+  .journal-app .hello > div { min-width:0; }
+  .journal-app .hello p:not(.eyebrow) { font-size:14px; }
+  .journal-app .entries article { padding:12px; gap:8px; }
+  .journal-app .entries article .entry-icon { width:32px; height:32px; flex:none; }
+  .journal-app .redemption-actions { flex:1 0 100%; display:flex; gap:10px; }
+  .journal-app .redemption-actions button { flex:1; min-width:0; }
+  .pending-center { padding:12px; border-radius:16px; }
+  .pending-center header { gap:6px; }
+  .pending-center h2 { font-size:17px; }
+  .pending-center select { max-width:40%; }
+  .pending-center select,.pending-center header button { padding-inline:6px; }
+  .pending-center footer span { flex-basis:100%; }
+  .pending-center footer button { width:100%; }
+  .account-login-page { padding:calc(14px + env(safe-area-inset-top)) 12px 16px; min-height:auto; }
+  .account-login-page .account-login-card { padding:18px 14px; border-radius:22px; }
+  .account-login-page .account-login-card > img { width:68px; height:68px; margin-bottom:8px; border-radius:16px; }
+  .account-login-card .eyebrow { display:none; }
+  .account-login-page .account-login-card h1 { font-size:26px; margin:0 0 5px; }
+  .account-login-page .account-login-card>p { font-size:14px; margin-bottom:0; }
+  .account-login-page .login-choice-grid { grid-template-columns:minmax(0,1fr); gap:10px; margin-top:16px; }
+  .account-login-page .login-choice { padding:14px; }
+  .account-login-page .login-choice > span { display:none; }
+  .account-login-page .login-choice h2 { margin:0 0 4px; font-size:18px; }
+  .account-login-page .login-choice p { font-size:14px; }
+  .account-login-page .google-login-button { margin-top:9px; }
+  .account-login-page .login-invite-help { margin-top:12px; padding:12px; }
+}
+@media (pointer:coarse), (max-width:1099px) {
+  .journal-app :is(input:not([type="checkbox"]):not([type="radio"]),textarea,select),.legal-main .legal-contact-form :is(input,textarea,select) { font-size:16px!important; }
+  .journal-app :is(.task-card-actions button,.edit-list button,.home-template-buttons button,.settings-tabs button,.weekday-options button) { min-height:44px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .journal-app button,.journal-app summary,.account-login-page button { transition:background-color .14s ease,box-shadow .14s ease,transform .14s ease; }
+  .journal-app button:active:not(:disabled),.account-login-page button:active:not(:disabled) { transform:translateY(1px); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .journal-app *, .pwa-manager *, .account-login-page * { transition:none!important; animation:none!important; scroll-behavior:auto!important; }
+}

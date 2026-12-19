@@ -85,6 +85,9 @@ const dateFormatter = new Intl.DateTimeFormat("en-US", {
 export function taipeiDateKey(value: Date | number | string = new Date()) {
     const date = value instanceof Date ? value : new Date(value);
     if (!Number.isFinite(date.getTime())) return "";
+    // Taipei has had a fixed UTC+8 offset since 1980. Retain Intl for historical dates.
+    const instant = date.getTime();
+    if (instant >= 315532800000 && instant < 253402272000000) return new Date(instant + 28800000).toISOString().slice(0,10);
     const parts = dateFormatter.formatToParts(date);
     const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value || "";
     return `${pick("year")}-${pick("month")}-${pick("day")}`;

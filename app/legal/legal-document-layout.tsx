@@ -35,6 +35,7 @@ export function LegalDocumentLayout({ document, children }: { document: LegalDoc
         <p>本頁已完成實質內容草案，仍待營運者識別資訊、生效日期及正式法律審閱確認；在此之前不視為已生效條款。</p>
       </aside> : null}
 
+      {children}
       <section className="legal-summary" aria-labelledby="legal-summary-title">
         <h2 id="legal-summary-title">重點摘要</h2>
         <ul>{document.summary.map(item => <li key={item}>{item}</li>)}</ul>
@@ -47,7 +48,7 @@ export function LegalDocumentLayout({ document, children }: { document: LegalDoc
         </nav>
 
         <div className="legal-clauses" aria-label="文件章節">
-          {document.sections.map((section, index) => <section key={section.id} id={section.id} tabIndex={-1}>
+          {document.sections.map((section, index) => <section key={section.id} id={section.id==="form"&&children?"form-guide":section.id} tabIndex={-1}>
             <p className="legal-section-number">SECTION {String(index + 1).padStart(2, "0")}</p>
             <h2>{section.title}</h2>
             {section.paragraphs?.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
@@ -57,8 +58,6 @@ export function LegalDocumentLayout({ document, children }: { document: LegalDoc
           </section>)}
         </div>
       </div>
-
-      {children}
 
       <footer className="legal-document-footer">
         <Link href="/legal">← 返回法律中心</Link>

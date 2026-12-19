@@ -35,7 +35,7 @@ const snapshotSql = `SELECT updated_at AS revision,
     COALESCE(json_extract(data, '$.specialRewards'), '[]') AS specialRewards
     FROM family_state WHERE family_id = ?`;
 const safeStateSql = `SELECT json_remove(data,
-    '$.passwordHash', '$.securityAnswerHash', '$.securityFailedAttempts',
+    '$.preparedDateV1', '$.passwordHash', '$.securityAnswerHash', '$.securityFailedAttempts',
     '$.securityLockedUntil', '$.securityResetTokenHash', '$.securityResetTokenExpiresAt'
     ) AS state, updated_at AS revision FROM family_state WHERE family_id = ?`;
 export async function confirmStoredRedemption(input: Input) {
@@ -71,7 +71,7 @@ export async function confirmStoredRedemption(input: Input) {
         const stock: {name: string; stock: number}[] = JSON.parse(row.specialRewards);
         const stockIndex = stock.findIndex((item) => item.name === redemption.reward);
         if (special && (stockIndex < 0 || !Number.isFinite(Number(stock[stockIndex].stock)) || Number(stock[stockIndex].stock) < 1)) throw new RedemptionError("特殊獎勵庫存不足", 409);
-        if (!special && balance < cost) throw new RedemptionError("星星不足，無法確認", 409);
+        if (!special && (cost <= 0 || balance < cost)) throw new RedemptionError("星星不足，無法確認", 409);
         const completed = {
             ...redemption,
             status: "completed",

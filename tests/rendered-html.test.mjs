@@ -163,7 +163,10 @@ test("range analytics share real child records across both modes and responsive 
   assert.doesNotMatch(home, /redemption-week-grid is-single/);
   assert.doesNotMatch(home, /weekly-chart-scroll/);
   assert.doesNotMatch(home, /tab === "資料分析"\s*&&\s*role === "家長"/);
-  assert.match(home, /\["首頁", "任務挑戰", "星星紀錄", "資料分析"/);
+  assert.match(home, /pages:\["首頁"\]/);
+  assert.match(home, /pages:\["任務挑戰"\]/);
+  assert.match(home, /pages:\["星星紀錄","資料分析"\]/);
+  assert.match(home, /pages:\["星星寶庫","兌換紀錄"\]/);
   assert.match(logic, /ANALYTICS_WEEKDAY_LABELS = \["日", "一", "二", "三", "四", "五", "六"\]/);
   assert.match(logic, /sourceType === "daily_task"/);
   assert.match(logic, /getWeeklyRedemptionSummary/);

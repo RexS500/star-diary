@@ -115,5 +115,5 @@ test("leaving and deleting an empty family are server-guarded self-service actio
   assert.match(accountUi, /action: "delete_empty_family"/);
   assert.match(accountUi, /最後確認/);
   assert.match(accountUi, /signOut\(\{ callbackUrl: "\/\?switch=1" \}\)/);
-  assert.match(home, /account\.role==="child" \? \["帳號管理"\]/);
+  assert.match(home, /account\.role==="child"\?\[\{label:"帳號",icon:"⚙",pages:\["帳號管理"\]/);
 });

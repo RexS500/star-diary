@@ -1,5 +1,8 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { mergeJournalRows } from "./journal-patch";
+import { PendingCenter } from "./pending-center";
+import type { Selection } from "./journal-operations";
 import { signOut } from "next-auth/react";
 import { buildAnalyticsWorkbook } from "./excel-export";
 import {
@@ -37,7 +40,7 @@ import { OfficialTaskLibrary, type OfficialTaskAddConfig } from "./official-task
 import { TIME_SLOT_META, type OfficialTaskTimeSlot } from "./official-task-library";
 import { changeTemplateType, moveTemplateWithinType, normalizeTemplateSortOrders, orderedTemplatesByType, type QuickTemplateType } from "./quick-template-logic";
 import { EVERY_DAY, WEEKDAYS, WEEKDAY_OPTIONS, WEEKEND, normalizeWeekdays, weekdayPreset } from "./weekday-selection";
-import { calculateChildStarBalance, logStarBalanceDebug, reconcileChildStarBalances } from "./star-balance";
+import { calculateChildStarBalance, childStarTotal, logStarBalanceDebug, reconcileChildStarBalances, redemptionStarCost } from "./star-balance";
 import { AccountManagement } from "./account-management";
 import { APP_DATA_REFRESH_EVENT, type AppDataRefreshDetail, type AppRefreshResult } from "./app-refresh";
 import { PullToRefresh } from "./pull-to-refresh";
@@ -51,6 +54,7 @@ import {
     type TaskHealthMetric,
 } from "./task-analytics";
 import {
+    entryAnalyticsDateKey, redemptionTimestamp,
     formatWeekRange,
     getWeeklyRedemptionSummary,
     getWeeklyStarAnalytics,
@@ -188,7 +192,9 @@ type AccountAccessInfo = {
 const SESSION_EXPIRED_EVENT = "star-diary:session-expired";
 
 async function authenticatedFetch(input:RequestInfo|URL,init?:RequestInit){
-    const response=await fetch(input,init);
+    const timeout=new AbortController();
+    const handle=setTimeout(()=>timeout.abort(),25000);
+    const response=await fetch(input,{...init,signal:init?.signal??timeout.signal}).finally(()=>clearTimeout(handle));
     if(response.status===401&&typeof window!=="undefined")window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     return response;
 }
@@ -240,8 +246,8 @@ function rewardLibraryAfterReplacement(state:State,rewardId:string,previousImage
 const now = () => new Date().toLocaleString("zh-TW", { hour12: false,timeZone:"Asia/Taipei" });
 const positiveInt = (value:unknown) => Math.max(1,Math.abs(Math.floor(Number(value)||1)));
 const inputDate = (offset=0) => addCalendarDays(taipeiDateKey(),offset);
-const entryTime = (value:string) => { if(/^\d{4}-\d{2}-\d{2}T/.test(value))return Date.parse(value);const m=value.match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:\D+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);return m?Date.UTC(+m[1],+m[2]-1,+m[3],+(m[4]||0)-8,+(m[5]||0),+(m[6]||0)):new Date(value).getTime() };
-const entryDay = (value:string) => { if(/^\d{4}-\d{2}-\d{2}T/.test(value)){const d=new Date(value);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}const m=value.match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);return m?`${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`:"未知日期" };
+const entryTime = (value:string) => { if(!value)return Number.NaN;if(/^\d{4}-\d{2}-\d{2}T/.test(value))return Date.parse(value);const m=value.match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:\D+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);return m?Date.UTC(+m[1],+m[2]-1,+m[3],+(m[4]||0)-8,+(m[5]||0),+(m[6]||0)):new Date(value).getTime() };
+const entryDay = (value:string) => { if(!value)return "未知日期";if(/^\d{4}-\d{2}-\d{2}T/.test(value)){const d=new Date(value);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}const m=value.match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);return m?`${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`:"未知日期" };
 const entryTimestamp = (entry:Entry) => {
     const occurred=entry.occurredAt?entryTime(entry.occurredAt):Number.NaN;
     if(Number.isFinite(occurred))return occurred;
@@ -685,9 +691,9 @@ function TaskHealthDetail({metric,isParent,onAdjust,onGraduate,onClose}:{metric:
 function Analytics({data,child,onRefresh,todayKey,isParent,onAdjustTask,onHabitAction}:{data:State;child:Child;onRefresh:()=>Promise<State|null>;todayKey:string;isParent:boolean;onAdjustTask:(taskId:string)=>void;onHabitAction:(taskId:string,operation:"graduate"|"reactivate")=>Promise<boolean>}){
     const defaultRange=useMemo(()=>resolveAnalyticsDateRange({preset:"two_weeks",todayKey}),[todayKey]);
     const [preset,setPreset]=useState<AnalyticsRangePreset>("two_weeks"),[customStart,setCustomStart]=useState(defaultRange.start),[customEnd,setCustomEnd]=useState(defaultRange.end);
-    const [refreshing,setRefreshing]=useState(false),[exporting,setExporting]=useState(false),[lastUpdated,setLastUpdated]=useState("");
+    const [exporting,setExporting]=useState(false),[lastUpdated,setLastUpdated]=useState("");
     const [healthDays,setHealthDays]=useState<14|30|90>(30),[selectedTaskDay,setSelectedTaskDay]=useState<DailyTaskCompletionMetric|null>(null),[selectedHealth,setSelectedHealth]=useState<TaskHealthMetric|null>(null),[habitConfirm,setHabitConfirm]=useState<TaskHealthMetric|null>(null),[habitBusy,setHabitBusy]=useState(false),[dismissedRecommendations,setDismissedRecommendations]=useState<Set<string>>(()=>new Set());
-    const earliest=useMemo(()=>earliestAnalyticsDate(child.id,data.entries,data.redemptions,data.dailyTaskRecords,todayKey),[child.id,data.entries,data.redemptions,data.dailyTaskRecords,todayKey]);
+    const earliest=useMemo(()=>preset==="all"?earliestAnalyticsDate(child.id,data.entries,data.redemptions,data.dailyTaskRecords,todayKey):undefined,[preset,child.id,data.entries,data.redemptions,data.dailyTaskRecords,todayKey]);
     const range=useMemo(()=>resolveAnalyticsDateRange({preset,todayKey,earliestDate:earliest,customStart,customEnd}),[preset,todayKey,earliest,customStart,customEnd]);
     const report=useMemo(()=>buildAnalyticsReport({childId:child.id,childName:child.name,range,todayKey,entries:data.entries,redemptions:data.redemptions,templates:data.templates,dailyTasks:data.dailyTasks,dailyTaskRecords:data.dailyTaskRecords,dailyTaskSettings:data.dailyTaskSettings}),[child.id,child.name,range,todayKey,data.entries,data.redemptions,data.templates,data.dailyTasks,data.dailyTaskRecords,data.dailyTaskSettings]);
     const chartPeriods=useMemo(()=>splitAnalyticsRangeIntoWeekPeriods(range,todayKey),[range,todayKey]);
@@ -699,14 +705,30 @@ function Analytics({data,child,onRefresh,todayKey,isParent,onAdjustTask,onHabitA
     const healthStart=addCalendarDays(todayKey,-(healthDays-1));
     const healthMetrics=useMemo(()=>buildTaskHealthMetrics({childId:child.id,start:healthStart,end:todayKey,todayKey,definitions:data.dailyTasks,records:data.dailyTaskRecords}),[child.id,healthStart,todayKey,data.dailyTasks,data.dailyTaskRecords]);
     const graduatedHabits=useMemo(()=>buildGraduatedHabitMetrics({childId:child.id,todayKey,definitions:data.dailyTasks,records:data.dailyTaskRecords}),[child.id,todayKey,data.dailyTasks,data.dailyTaskRecords]);
-    const chartWeeks=useMemo(()=>chartPeriods.map(item=>getWeeklyStarAnalytics(data.entries,child.id,item,todayKey)),[chartPeriods,data.entries,child.id,todayKey]);
+    const charts=useMemo(()=>{
+        const groups=chartPeriods.map(()=>({entries:[] as Entry[],redemptions:[] as Redeem[]}));
+        const index=new Map<string,number>();
+        chartPeriods.forEach((period,i)=>period.days.forEach(date=>index.set(date,i)));
+        for(const row of data.entries){
+            if(row.childId!==child.id)continue;
+            const i=index.get(entryAnalyticsDateKey(row));
+            if(i!==undefined)groups[i].entries.push(row);
+        }
+        for(const row of data.redemptions){
+            if(row.childId!==child.id)continue;
+            const i=index.get(taipeiDateKey(redemptionTimestamp(row)));
+            if(i!==undefined)groups[i].redemptions.push(row);
+        }
+        return groups;
+    },[chartPeriods,data.entries,data.redemptions,child.id]);
+    const chartWeeks=useMemo(()=>chartPeriods.map((item,i)=>getWeeklyStarAnalytics(charts[i].entries,child.id,item,todayKey)),[chartPeriods,charts,child.id,todayKey]);
     const chartMaximum=Math.max(1,...chartWeeks.flatMap(week=>week.days.flatMap(day=>[day.starTotal,day.deductTotal])));
-    const weeklyRedemptions=useMemo(()=>chartPeriods.map(period=>({period,items:getWeeklyRedemptionSummary(data.redemptions,child.id,period)})),[chartPeriods,data.redemptions,child.id]);
+    const weeklyRedemptions=useMemo(()=>chartPeriods.map((period,i)=>({period,items:getWeeklyRedemptionSummary(charts[i].redemptions,child.id,period)})),[chartPeriods,charts,child.id]);
     const summaryCosts=useMemo(()=>weeklyRedemptions.map(week=>week.items.reduce((sum,row)=>sum+row.totalCost,0)),[weeklyRedemptions]);
     const hasAnyData=report.starAnalysis.recordCount+report.starDetails.filter(item=>item.type==="特殊獎勵").length+report.taskRows.length+report.redemptionRows.length>0;
     const updateTime=()=>setLastUpdated(new Date().toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}));
     async function confirmHabitGraduation(){if(!habitConfirm||habitBusy)return;setHabitBusy(true);try{if(await onHabitAction(habitConfirm.definitionId,"graduate")){setHabitConfirm(null);setSelectedHealth(null)}}finally{setHabitBusy(false)}}
-    async function refresh(){setRefreshing(true);try{if(await onRefresh())updateTime()}finally{setRefreshing(false)}}
+
     async function exportExcel(){
         setExporting(true);
         try{
@@ -720,7 +742,7 @@ function Analytics({data,child,onRefresh,todayKey,isParent,onAdjustTask,onHabitA
         }finally{setExporting(false)}
     }
     return <div className="analytics weekly-analytics">
-        <section className="analytics-panel analytics-overview"><div className="analytics-title"><div><h2>📊 {child.name} 的資料分析</h2><p>所有圖表、統計與 Excel 共用同一日期範圍；日期與跨日均採 Asia/Taipei。兌換消耗與行為扣星分開統計。</p><small>{range.label}・{range.start} 至 {range.end}</small></div><div className="analytics-title-actions"><button type="button" className="refresh-button" disabled={refreshing||exporting} onClick={()=>void refresh()}>{refreshing?"刷新中…":"↻ 刷新資料"}</button><button type="button" className="primary" disabled={refreshing||exporting} onClick={()=>void exportExcel()}>{exporting?"刷新並匯出中…":"匯出 Excel"}</button>{lastUpdated&&<small>最後更新 {lastUpdated}</small>}</div></div><div className="analytics-range-controls"><label>日期範圍<select value={preset} onChange={event=>setPreset(event.target.value as AnalyticsRangePreset)}><option value="two_weeks">上週＋本週</option><option value="current_month">本月</option><option value="previous_month">上個月</option><option value="last_30_days">最近 30 天</option><option value="custom">自訂日期</option><option value="all">全部紀錄</option></select></label>{preset==="custom"&&<><label>開始日期<input type="date" value={customStart} max={customEnd} onChange={event=>setCustomStart(event.target.value)}/></label><label>結束日期<input type="date" value={customEnd} min={customStart} onChange={event=>setCustomEnd(event.target.value)}/></label></>}</div></section>
+        <section className="analytics-panel analytics-overview"><div className="analytics-title"><div><h2>📊 {child.name} 的資料分析</h2><p>所有圖表、統計與 Excel 共用同一日期範圍；日期與跨日均採 Asia/Taipei。兌換消耗與行為扣星分開統計。</p><small>{range.label}・{range.start} 至 {range.end}</small></div><div className="analytics-title-actions"><button type="button" className="primary" disabled={exporting} onClick={()=>void exportExcel()}>{exporting?"刷新並匯出中…":"匯出 Excel"}</button>{lastUpdated&&<small>最後更新 {lastUpdated}</small>}</div></div><div className="analytics-range-controls"><label>日期範圍<select value={preset} onChange={event=>setPreset(event.target.value as AnalyticsRangePreset)}><option value="two_weeks">上週＋本週</option><option value="current_month">本月</option><option value="previous_month">上個月</option><option value="last_30_days">最近 30 天</option><option value="custom">自訂日期</option><option value="all">全部紀錄</option></select></label>{preset==="custom"&&<><label>開始日期<input type="date" value={customStart} max={customEnd} onChange={event=>setCustomStart(event.target.value)}/></label><label>結束日期<input type="date" value={customEnd} min={customStart} onChange={event=>setCustomEnd(event.target.value)}/></label></>}</div></section>
         {!hasAnyData&&<section className="analytics-no-data"><span>📊</span><h2>這個日期範圍尚無紀錄</h2><p>每日統計與 Excel 仍會保留每一天並顯示 0，或可切換其他日期範圍。</p></section>}
         <section aria-labelledby="weekly-summary-title"><div className="analytics-section-title"><div><h2 id="weekly-summary-title">日期範圍摘要</h2><p>兌換是消費紀錄，不會算成扣星。</p></div></div><div className={`weekly-summary-grid ${chartWeeks.length===1?"is-single":"is-stacked"}`}>{chartWeeks.map((week,index)=><WeeklySummaryCard key={week.period.key} week={week} redemptionCost={summaryCosts[index]??0}/>)}</div></section>
         <section className="analytics-panel task-completion-analysis" aria-labelledby="task-completion-title"><div className="analytics-section-title"><div><h2 id="task-completion-title">📋 每日任務達成率分析</h2><p>排定與完成依歷史任務快照計算；補登歸到任務日期，今日未完成只顯示為進行中。</p></div></div><div className="task-completion-summary"><article><small>範圍加權達成率</small><strong>{taskRangeRate===null?"—":`${taskRangeRate}%`}</strong></article><article><small>連續全數完成</small><strong>{taskFullStreak} 天</strong></article><article><small>表現最好</small><strong>{taskBestDay?`${shortAnalyticsDate(taskBestDay.date)}・${taskBestDay.completionRate}%`:"—"}</strong></article><article><small>可多關注</small><strong>{taskAttentionDay?`${shortAnalyticsDate(taskAttentionDay.date)}・${taskAttentionDay.completionRate}%`:"—"}</strong></article></div><div className="task-completion-week-list">{taskWeeks.map(week=><TaskCompletionWeekCard key={week.period.key} period={week.period} days={week.days} scaleMaximum={taskScaleMaximum} onSelect={setSelectedTaskDay}/>)}</div>{selectedTaskDay&&<article className="task-day-detail" aria-live="polite"><header><div><h3>{formatTaipeiDate(selectedTaskDay.date)}</h3><p>完成 {selectedTaskDay.completedCount}／排定 {selectedTaskDay.scheduledCount}{selectedTaskDay.isTodayInProgress?"・今天仍在進行中":""}</p></div><button type="button" aria-label="關閉當日任務明細" onClick={()=>setSelectedTaskDay(null)}>×</button></header><div className="task-day-detail-groups"><div><h4>已完成</h4>{selectedTaskDay.executions.filter(item=>item.status==="completed").map(item=><p key={`${item.definitionId}-completed`}><span>{item.icon} {item.title}</span><small>{item.backfilled?item.backfillSource==="current_definition"?"依目前設定補登":"補登":"當日完成"}</small></p>)}{!selectedTaskDay.executions.some(item=>item.status==="completed")&&<p className="empty">沒有已完成任務</p>}</div><div><h4>{selectedTaskDay.isTodayInProgress?"進行中":"未完成"}</h4>{selectedTaskDay.executions.filter(item=>item.status==="missed"||item.status==="in_progress").map(item=><p key={`${item.definitionId}-pending`}><span>{item.icon} {item.title}</span><small>{item.status==="in_progress"?"尚未結算":"未完成"}</small></p>)}{!selectedTaskDay.executions.some(item=>item.status==="missed"||item.status==="in_progress")&&<p className="empty">沒有未完成任務</p>}</div><div><h4>不適用</h4>{selectedTaskDay.executions.filter(item=>item.status==="not_applicable").map(item=><p key={`${item.definitionId}-skipped`}><span>{item.icon} {item.title}</span><small>不列入達成率</small></p>)}{!selectedTaskDay.executions.some(item=>item.status==="not_applicable")&&<p className="empty">沒有不適用任務</p>}</div></div></article>}</section>
@@ -747,21 +769,34 @@ export default function App({account}:{account:SignedInAccount}) {
     });
     const setIntegerValidity=useCallback((key:string,invalid:boolean)=>{setInvalidIntegerFields(current=>{const next=new Set(current);if(invalid)next.add(key);else next.delete(key);return next.size===current.size&&[...next].every(item=>current.has(item))?current:next})},[]);
     const revisionRef=useRef(0),settingsDirtyRef=useRef(false),settingsBusyRef=useRef(false),savingSettingsRef=useRef(false),savedStateRef=useRef<State|null>(null),intentTriggerRef=useRef<HTMLElement|null>(null),toastTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null),refreshPromiseRef=useRef<Promise<AppRefreshResult>|null>(null);
-    const redemptionActionRef=useRef(false);
+    const [journalBusy,setJournalBusy]=useState(false),[checking,setChecking]=useState(false),[historySize,setHistorySize]=useState(30);
+    const journalLock=useRef(false), verifying=useRef(false), lastTag=useRef(""), requestSerial=useRef(0);
+    const syncLock=useRef(false), lastCheck=useRef(0), retryIds=useRef(new Map<string,string>());
+    const [syncWarning,setSyncWarning]=useState(false);
+    const retryId=(key:string)=>{
+        const id=retryIds.current.get(key)??crypto.randomUUID();
+        retryIds.current.set(key,id);
+        return id;
+    };
     const mainNavigationRef=useRef<HTMLElement|null>(null);
     const settingsPanelRef=useRef<HTMLDivElement|null>(null),settingsTabButtonRefs=useRef<Partial<Record<SettingsTabKey,HTMLButtonElement>>>({}),settingsTabScrollPositions=useRef<Partial<Record<SettingsTabKey,number>>>({});
     const child = data.children.find(c => c.id === cid) || data.children[0] || emptyChild;
     const canOperateSelectedChild=account.role!=="child"||Boolean(accountAccess.permissions.find(permission=>permission.childId===child.id)?.canOperate);
-    const childBalance=useMemo(()=>calculateChildStarBalance(data.entries,data.redemptions,child.id),[data.entries,data.redemptions,child.id]);
+    const childBalance=useMemo(()=>({total:childStarTotal(data.entries,data.redemptions,child.id)}),[data.entries,data.redemptions,child.id]);
     useEffect(()=>{
         const parameters=new URLSearchParams(window.location.search),debugEnabled=process.env.NODE_ENV==="development"||parameters.get("debugStars")==="1"||window.localStorage.getItem("star-diary:debug-stars")==="1";
-        if(debugEnabled)logStarBalanceDebug({childName:child.name,report:childBalance,cachedTotal:Number(child.stars)||0,displayedTotal:childBalance.total});
-    },[child.id,child.name,child.stars,childBalance]);
+        if(debugEnabled)logStarBalanceDebug({childName:child.name,report:calculateChildStarBalance(data.entries,data.redemptions,child.id),cachedTotal:Number(child.stars)||0,displayedTotal:childBalance.total});
+    },[child.id,child.name,child.stars,childBalance,data.entries,data.redemptions]);
+    const entryRows=useMemo(()=>tab==="首頁"||tab==="星星紀錄"?data.entries.filter(entry=>entry.childId===cid)
+        .map(entry=>({entry,time:entryTimestamp(entry)})).sort((a,b)=>b.time-a.time).map(row=>row.entry):[],[data.entries,cid,tab]);
+    const redemptionRows=useMemo(()=>tab==="兌換紀錄"?data.redemptions.filter(row=>row.childId===cid):[],[tab,cid,data.redemptions]);
+    const busy=journalBusy||Boolean(taskBusy)||savingSettings||imageUploading;
     const quickTemplatesByType=useMemo(()=>({star:orderedTemplatesByType(data.templates,"star"),deduct:orderedTemplatesByType(data.templates,"deduct"),special:orderedTemplatesByType(data.templates,"special")}),[data.templates]);
     const currentSettingsSignature=useMemo(()=>settingsSignature(data,""),[data]);
     const hasUnsavedChanges=Boolean(savedSettingsSignature)&&currentSettingsSignature!==savedSettingsSignature;
     const showSettingsSaveBar=role==="家長"&&tab==="家庭設定"&&(hasUnsavedChanges||invalidIntegerFields.size>0||imageUploading||savingSettings);
-    useEffect(() => { reloadState().then(result=>setLoadFailed(!result)).finally(() => setLoading(false)); }, []);
+    const loadFromEffect=useEffectEvent((background=false)=>reloadState(background));
+    useEffect(() => { loadFromEffect().then(result=>setLoadFailed(!result)).finally(() => setLoading(false)); }, []);
     useEffect(()=>{
         const expired=()=>{setData(fallback);setCid("");setPassword("");setLoadFailed(false);setLoading(true);window.location.replace("/")};
         window.addEventListener(SESSION_EXPIRED_EVENT,expired);
@@ -788,34 +823,62 @@ export default function App({account}:{account:SignedInAccount}) {
             const fromHash=settingsTabFromHash(window.location.hash);
             if(fromHash&&fromHash!==settingsTab){settingsTabScrollPositions.current[settingsTab]=window.scrollY;setSettingsTab(fromHash)}
         };
-        if(tab==="家庭設定"){
-            const fromHash=settingsTabFromHash(window.location.hash);
-            if(fromHash)setSettingsTab(fromHash);
-            else window.history.replaceState(window.history.state,"",`${window.location.pathname}${window.location.search}#children`);
-        }
+        if(tab!=="家庭設定")return;
+        if(!settingsTabFromHash(window.location.hash))window.history.replaceState(window.history.state,"",`${window.location.pathname}${window.location.search}#${settingsTab}`);
+        const frame=window.requestAnimationFrame(syncFromLocation);
         window.addEventListener("popstate",syncFromLocation);
         window.addEventListener("hashchange",syncFromLocation);
-        return()=>{window.removeEventListener("popstate",syncFromLocation);window.removeEventListener("hashchange",syncFromLocation)};
+        return()=>{window.cancelAnimationFrame(frame);window.removeEventListener("popstate",syncFromLocation);window.removeEventListener("hashchange",syncFromLocation)};
     },[settingsTab,tab]);
     useEffect(()=>{
         if(tab!=="家庭設定")return;
+        const frame=window.requestAnimationFrame(()=>{
         if(settingsTab!=="dailyTasks"&&officialLibraryOpen)setOfficialLibraryOpen(false);
         if(crop&&((crop.kind==="avatar"&&settingsTab!=="children")||(crop.kind==="reward"&&settingsTab!=="rewards"))){URL.revokeObjectURL(crop.url);setCrop(null)}
+        });
+        return()=>window.cancelAnimationFrame(frame);
     },[crop,officialLibraryOpen,settingsTab,tab]);
     useEffect(()=>{
         if(tab!=="家庭設定")return;
         const frame=window.requestAnimationFrame(()=>{
             settingsTabButtonRefs.current[settingsTab]?.scrollIntoView({block:"nearest",inline:"center"});
             const saved=settingsTabScrollPositions.current[settingsTab];
-            const panelTop=settingsPanelRef.current?window.scrollY+settingsPanelRef.current.getBoundingClientRect().top-16:window.scrollY;
+            const panelTop=0;
             window.scrollTo({top:saved??Math.max(0,panelTop),behavior:"auto"});
         });
         return()=>window.cancelAnimationFrame(frame);
     },[settingsTab,tab]);
     useEffect(()=>{if(!hasUnsavedChanges)return;const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=""};window.addEventListener("beforeunload",warn);return()=>window.removeEventListener("beforeunload",warn)},[hasUnsavedChanges]);
     useEffect(()=>{settingsDirtyRef.current=hasUnsavedChanges;settingsBusyRef.current=hasUnsavedChanges||invalidIntegerFields.size>0||savingSettings||imageUploading},[hasUnsavedChanges,imageUploading,invalidIntegerFields.size,savingSettings]);
-    useEffect(()=>{const refreshDay=()=>setTodayKey(current=>{const next=taipeiDateKey();if(next!==current&&!settingsBusyRef.current)void reloadState();return next});const timer=setInterval(refreshDay,60000);window.addEventListener("focus",refreshDay);return()=>{clearInterval(timer);window.removeEventListener("focus",refreshDay)}},[]);
-    useEffect(()=>{setTaskConfirm(null)},[todayKey]);
+    useEffect(()=>{
+        if(loading||loadFailed)return;
+        const check=async()=>{
+            if(document.visibilityState==="hidden" || syncLock.current || settingsBusyRef.current || journalLock.current ||
+                refreshPromiseRef.current || document.querySelector(".modal-back,[role='dialog'],.pending-center input:checked"))return;
+            if(taipeiDateKey()===todayKey&&Date.now()-lastCheck.current<12000)return;
+            syncLock.current=true;
+            try{await loadFromEffect(true)}finally{syncLock.current=false}
+        };
+        const timer=window.setInterval(check,60000);
+        document.addEventListener("visibilitychange",check);
+        window.addEventListener("focus",check);
+        window.addEventListener("online",check);
+        return()=>{window.clearInterval(timer);window.removeEventListener("online",check);document.removeEventListener("visibilitychange",check);window.removeEventListener("focus",check)};
+    },[loading,loadFailed,todayKey]);
+    useEffect(()=>{
+        const escape=(event:KeyboardEvent)=>{
+            if(event.key!=="Escape"||event.isComposing||event.defaultPrevented||journalLock.current||verifying.current)return;
+            if(login){setPassword("");setLogin(false)}
+            else if(redeem)setRedeem(null);
+            else if(quickConfirm)setQuickConfirm(null);
+            else if(taskConfirm)setTaskConfirm(null);
+            else if(currentDefinitionConfirm)setCurrentDefinitionConfirm(null);
+            else if(record)setRecord(false);
+        };
+        document.addEventListener("keydown",escape);
+        return()=>document.removeEventListener("keydown",escape);
+    },[login,redeem,quickConfirm,taskConfirm,currentDefinitionConfirm,record]);
+
     useEffect(()=>{
         const viewport=window.visualViewport;
         if(!viewport)return;
@@ -834,20 +897,43 @@ export default function App({account}:{account:SignedInAccount}) {
     },[]);
     const say = (s: string) => { if(toastTimerRef.current)clearTimeout(toastTimerRef.current);setToast(s);toastTimerRef.current=setTimeout(() => setToast(""), 2800); };
     useEffect(()=>{
+        const frame=window.requestAnimationFrame(()=>{
         const parameters=new URLSearchParams(window.location.search);
         if(parameters.get("auth_intent")==="create_family")say("此帳號已經是家庭成員，已開啟原本家庭");
-        if(parameters.get("setup")==="dailyTasks"&&account.role!=="child"){setRole("家長");setTab("家庭設定");setSettingsTab("dailyTasks")}
+        if(parameters.get("setup")==="dailyTasks"&&account.role!=="child"){setSettingsTab("dailyTasks");window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search+"#dailyTasks");setLogin(true)}
         if(parameters.has("auth_intent")||parameters.has("setup")){
             parameters.delete("auth_intent");parameters.delete("setup");
             const query=parameters.toString();
             window.history.replaceState(window.history.state,"",`${window.location.pathname}${query?`?${query}`:""}${window.location.hash}`);
         }
+        });
+        return()=>window.cancelAnimationFrame(frame);
     },[account.role]);
     function normalizedClientState(loaded:Partial<State>):State{const normalized:State={...fallback,...loaded,children:Array.isArray(loaded.children)?loaded.children:fallback.children,entries:Array.isArray(loaded.entries)?loaded.entries:[],rewards:Array.isArray(loaded.rewards)?loaded.rewards:[],templates:normalizeTemplateSortOrders(Array.isArray(loaded.templates)?loaded.templates:[]),redemptions:Array.isArray(loaded.redemptions)?loaded.redemptions:[],specialRewards:Array.isArray(loaded.specialRewards)?loaded.specialRewards:[],rewardIconLibrary:Array.isArray(loaded.rewardIconLibrary)?loaded.rewardIconLibrary:[],dailyTasks:Array.isArray(loaded.dailyTasks)?loaded.dailyTasks:[],dailyTaskRecords:Array.isArray(loaded.dailyTaskRecords)?loaded.dailyTaskRecords:[],dailyTaskSettings:loaded.dailyTaskSettings&&typeof loaded.dailyTaskSettings==="object"?loaded.dailyTaskSettings:{},favoriteOfficialTaskIds:Array.isArray(loaded.favoriteOfficialTaskIds)?loaded.favoriteOfficialTaskIds:[],dailyTaskSortMode:loaded.dailyTaskSortMode==="custom"?"custom":"flow"};return withCalculatedStarBalances(normalized)}
-    function establishSettingsBaseline(next:State){const snapshot=clonePersistedState(next);savedStateRef.current=snapshot;setSavedSettingsSignature(settingsSignature(snapshot,""));setInvalidIntegerFields(new Set());setIntegerResetSignal(value=>value+1)}
-    function applyServerPayload(result:{state?:Partial<State>;revision?:number;passwordSet?:boolean;security?:SecurityInfo;access?:AccountAccessInfo},options:{replaceSettings?:boolean;establishBaseline?:boolean}={}){const incoming=Number(result.revision);if(Number.isFinite(incoming)&&incoming<revisionRef.current)return false;if(result.state){const next=normalizedClientState(result.state),preserveDraft=settingsDirtyRef.current&&!options.replaceSettings;if(preserveDraft)setData(current=>applyEditableSettings(next,current));else{setData(next);setCid(current=>next.children.some(item=>item.id===current)?current:(next.children[0]?.id||current));if(options.establishBaseline!==false)establishSettingsBaseline(next)}}if(Number.isFinite(incoming))revisionRef.current=incoming;if(typeof result.passwordSet==="boolean")setPasswordSet(result.passwordSet);if(result.security)setSecurityInfo(result.security);if(result.access)setAccountAccess(result.access);return true}
-    async function reloadState():Promise<State|null>{try{const response=await authenticatedFetch(`/api/state?t=${Date.now()}`,{cache:"no-store"}),result=await response.json();if(!response.ok||!result.state)throw new Error(result.error||"無法讀取資料");const next=normalizedClientState(result.state),applied=applyServerPayload(result);setTodayKey(taipeiDateKey());setLoadFailed(false);return applied?next:null}catch{return null}}
+    function establishSettingsBaseline(next:State){const snapshot=next;savedStateRef.current=snapshot;setSavedSettingsSignature(settingsSignature(snapshot,""));setInvalidIntegerFields(new Set());setIntegerResetSignal(value=>value+1)}
+    function applyServerPayload(result:{state?:Partial<State>;revision?:number;passwordSet?:boolean;security?:SecurityInfo;access?:AccountAccessInfo},options:{replaceSettings?:boolean;establishBaseline?:boolean}={}){const incoming=Number(result.revision);if(Number.isFinite(incoming)&&incoming<revisionRef.current)return false;if(result.state){lastTag.current="";const next=normalizedClientState(result.state),preserveDraft=settingsDirtyRef.current&&!options.replaceSettings;if(preserveDraft)setData(current=>applyEditableSettings(next,current));else{setData(next);setCid(current=>next.children.some(item=>item.id===current)?current:(next.children[0]?.id||current));if(options.establishBaseline!==false)establishSettingsBaseline(next)}}if(Number.isFinite(incoming))revisionRef.current=incoming;if(typeof result.passwordSet==="boolean")setPasswordSet(result.passwordSet);if(result.security)setSecurityInfo(result.security);if(result.access){
+            if(result.access.role!==account.role){setPassword("");setRole("孩子");setData(fallback);window.location.reload();return false}
+            setAccountAccess(result.access)
+        }return true}
+    async function reloadState(background=false):Promise<State|null>{
+        const serial=++requestSerial.current;
+        try{
+            const response=await authenticatedFetch(`/api/state?t=${Date.now()}`,{cache:"no-store",headers:background&&lastTag.current?{"If-None-Match":lastTag.current}:{}});
+            if(serial!==requestSerial.current)return null;
+            lastCheck.current=Date.now();
+            if(response.status===304){setSyncWarning(false);return savedStateRef.current}
+            if(response.status===403){setPassword("");setRole("孩子");setData(fallback);setLoadFailed(true);return null}
+            const result=await response.json();
+            if(!response.ok||!result.state)throw new Error(result.error||"無法讀取資料");
+            if(serial!==requestSerial.current||background&&(settingsBusyRef.current||journalLock.current||document.querySelector(".modal-back,[role='dialog'],.pending-center input:checked")))return null;
+            if(!applyServerPayload(result))return null;
+            lastTag.current=response.headers.get("ETag")||"";
+            setSyncWarning(false);if(taipeiDateKey()!==todayKey){setTaskConfirm(null);setCurrentDefinitionConfirm(null)}setTodayKey(taipeiDateKey());setLoadFailed(false);
+            return savedStateRef.current??normalizedClientState(result.state);
+        }catch{if(serial===requestSerial.current)setSyncWarning(true);return null}
+    }
     async function refreshAllData():Promise<AppRefreshResult>{
+        if(journalLock.current){say("正在儲存，請稍候");return{status:"cancelled"}}
         if(refreshPromiseRef.current)return refreshPromiseRef.current;
         if(document.querySelector(".modal-back,[role='dialog']")){say("請先關閉目前的操作視窗，再重新整理資料");return{status:"cancelled"}}
         if(savingSettings||imageUploading){say(imageUploading?"圖片上傳中，請稍候再重新整理":"設定正在儲存，請稍候再重新整理");return{status:"cancelled"}}
@@ -878,23 +964,69 @@ export default function App({account}:{account:SignedInAccount}) {
     }
     async function refreshAnalytics(){const latest=await reloadState();say(latest?"分析資料已刷新":"刷新失敗，請檢查網路後再試");return latest}
     async function rebaseSettingsDraft(draft:State){try{const response=await authenticatedFetch(`/api/state?t=${Date.now()}`,{cache:"no-store"}),result=await response.json();if(!response.ok||!result.state)return false;const incoming=Number(result.revision);if(Number.isFinite(incoming))revisionRef.current=incoming;if(typeof result.passwordSet==="boolean")setPasswordSet(result.passwordSet);if(result.security)setSecurityInfo(result.security);const remote=normalizedClientState(result.state),merged=applyEditableSettings(remote,draft);establishSettingsBaseline(remote);setData(merged);setCid(current=>merged.children.some(item=>item.id===current)?current:(merged.children[0]?.id||current));setTodayKey(taipeiDateKey());return true}catch{return false}}
-    async function persist(next: State,options:PersistOptions={}) {const balancedNext=withCalculatedStarBalances(next);if(options.optimistic!==false)setData(balancedNext);try{const r = await authenticatedFetch("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "save", state: balancedNext, password,expectedRevision:revisionRef.current }) }),x=await r.json();if(!r.ok){if(options.preserveDraftOnFailure){if(r.status===409&&options.draftForRebase&&await rebaseSettingsDraft(options.draftForRebase))say("其他裝置已有新資料，未儲存內容已保留，請確認後再次儲存");else say(x.error || "儲存失敗，未儲存內容仍為你保留");return false}await reloadState();say(x.error || "儲存失敗");return false}const applied=applyServerPayload(x,{replaceSettings:true,establishBaseline:true});if(!applied){say("收到較舊的儲存結果，請再試一次");return false}say(options.successMessage||"已儲存所有設定");return true}catch{if(!options.preserveDraftOnFailure)await reloadState();say(options.preserveDraftOnFailure?"儲存失敗，未儲存內容仍為你保留":"儲存失敗，請檢查網路後再試");return false}}
-    async function submitPending(action:"child_entry"|"child_redemption",record:Entry|Redeem,next:State){setData(withCalculatedStarBalances(next));try{const r=await authenticatedFetch("/api/state",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,record})}),x=await r.json();if(!r.ok){await reloadState();say(x.error||"送出失敗");return false}applyServerPayload(x);say("已送出，等待家長確認");return true}catch{await reloadState();say("送出失敗，請檢查網路後再試");return false}}
+    async function persist(next: State,options:PersistOptions={}) {const balancedNext=withCalculatedStarBalances(next);try{const r = await authenticatedFetch("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "save", state: balancedNext, password,expectedRevision:revisionRef.current }) }),x=await r.json();if(!r.ok){if(options.preserveDraftOnFailure){if(r.status===409&&options.draftForRebase&&await rebaseSettingsDraft(options.draftForRebase))say("其他裝置已有新資料，未儲存內容已保留，請確認後再次儲存");else say(x.error || "儲存失敗，未儲存內容仍為你保留");return false}await reloadState();say(x.error || "儲存失敗");return false}const applied=applyServerPayload(x,{replaceSettings:true,establishBaseline:true});if(!applied){say("收到較舊的儲存結果，請再試一次");return false}say(options.successMessage||"已儲存所有設定");return true}catch{if(!options.preserveDraftOnFailure)await reloadState();say(options.preserveDraftOnFailure?"儲存失敗，未儲存內容仍為你保留":"儲存失敗，請檢查網路後再試");return false}}
+    async function sendOperation(body:Record<string,unknown>,success:string,retryKey?:string){
+        if(journalLock.current||savingSettingsRef.current||refreshPromiseRef.current){say("正在處理上一筆，請稍候");return false}
+        journalLock.current=true;setJournalBusy(true);
+        try{
+            const base=revisionRef.current;
+            const response=await authenticatedFetch("/api/state",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...body,patchFrom:base})});
+            const result=await response.json();
+            if(response.ok&&result?.patch){
+                const patch=result.patch;
+                if(patch.from!==base||base!==revisionRef.current){
+                    if(!await reloadState())throw new Error("請重新整理後確認");
+                }else{
+                    result.state={
+                        ...data, entries:mergeJournalRows(data.entries,patch.entries,patch.removedEntryId),
+                        redemptions:mergeJournalRows(data.redemptions,patch.redemptions),
+                        dailyTaskRecords:mergeJournalRows(data.dailyTaskRecords,patch.dailyTaskRecords),
+                        specialRewards:patch.specialRewards,
+                    };
+                }
+            }
+            if(!response.ok||(!result?.state&&!result?.patch)){
+                if(response.status===409||response.status===404)await reloadState();
+                if(response.status===403&&role==="家長"){setPassword("");setRole("孩子");setTab("首頁")}
+                say(result?.error||"尚未取得確認，請更新後核對");
+                return false;
+            }
+            if(result.state)applyServerPayload(result);
+            if(retryKey)retryIds.current.delete(retryKey);
+            setSyncWarning(false);say(success);
+            return true;
+        }catch{
+            const state=await reloadState();
+            const id=retryKey?retryIds.current.get(retryKey):undefined;
+            if(id&&state&&(state.entries.some(e=>e.id===id)||state.redemptions.some(r=>r.id===id))){
+                retryIds.current.delete(retryKey!);say(success);return true;
+            }
+            say("連線中斷，尚未取得結果。請重新整理核對後再試");
+            return false;
+        }finally{journalLock.current=false;setJournalBusy(false)}
+    }
+    function approvePending(items:Selection[]){
+        return sendOperation({action:"approve_pending",items,password,expectedRevision:revisionRef.current},`已確認 ${items.length} 筆待辦`);
+    }
     function editSettings(update:State|((current:State)=>State)){setData(current=>typeof update==="function"?(update as (value:State)=>State)(current):update)}
     function restoreSettingsSnapshot(showToast=true){const snapshot=savedStateRef.current;if(!snapshot)return null;setData(current=>applyEditableSettings(current,snapshot));setInvalidIntegerFields(new Set());setIntegerResetSignal(value=>value+1);settingsDirtyRef.current=false;setCid(current=>snapshot.children.some(item=>item.id===current)?current:(snapshot.children[0]?.id||current));if(showToast)say("已取消未儲存的變更");return snapshot}
     function performSettingsIntent(intent:SettingsIntent,availableState:State=data){
+        setHistorySize(30);
+        window.scrollTo({top:0,behavior:"auto"});
         if(intent.kind==="tab"){
             setTab(intent.value);
-            if(intent.value==="任務挑戰"){setTaskDateView("today");void syncDailyTasks()}
+            if(intent.value==="任務挑戰"){setTaskDateView("today");if(Date.now()-lastCheck.current>12000)void syncDailyTasks()}
         }else if(intent.kind==="child"){
             setCid(availableState.children.some(item=>item.id===intent.value)?intent.value:(availableState.children[0]?.id||cid));
-            if(tab==="任務挑戰")void syncDailyTasks();
+            if(tab==="任務挑戰"&&Date.now()-lastCheck.current>12000)void syncDailyTasks();
         }else{
+            setPassword("");setQuickConfirm(null);setRecord(false);setRedeem(null);
+            retryIds.current.clear();
             setRole("孩子");
             setTab("首頁");
         }
     }
-    function requestSettingsIntent(intent:SettingsIntent,trigger?:HTMLElement|null){if(savingSettingsRef.current||imageUploading){say(imageUploading?"圖片上傳中，請稍候":"設定儲存中，請稍候");return}if(tab==="家庭設定"&&hasUnsavedChanges){intentTriggerRef.current=trigger||(document.activeElement instanceof HTMLElement?document.activeElement:null);setPendingSettingsIntent(intent);return}performSettingsIntent(intent)}
+    function requestSettingsIntent(intent:SettingsIntent,trigger?:HTMLElement|null){if(journalLock.current){say("處理中，請稍候");return}if(savingSettingsRef.current||imageUploading){say(imageUploading?"圖片上傳中，請稍候":"設定儲存中，請稍候");return}if(tab==="家庭設定"&&hasUnsavedChanges){intentTriggerRef.current=trigger||(document.activeElement instanceof HTMLElement?document.activeElement:null);setPendingSettingsIntent(intent);return}performSettingsIntent(intent)}
     function goTab(next:string,trigger?:HTMLElement|null){if(next===tab)return;requestSettingsIntent({kind:"tab",value:next},trigger)}
     function switchToChildMode(trigger?:HTMLElement|null){if(role==="孩子")return;requestSettingsIntent({kind:"childMode"},trigger)}
     function requestChildChange(next:string,trigger?:HTMLElement|null){if(next===cid)return;requestSettingsIntent({kind:"child",value:next},trigger)}
@@ -905,31 +1037,64 @@ export default function App({account}:{account:SignedInAccount}) {
         setRole("家長");
         goTab("家庭設定");
         return;
-    } setLogin(true); }
-    async function verify() { const r = await authenticatedFetch("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "verify", password }) }); if (r.ok) {
-        setRole("家長");
-        setLogin(false);
-        say("已進入家長模式");
+    } setPassword("");setLogin(true); }
+    async function verify() {
+        if(verifying.current)return;
+        verifying.current=true;setChecking(true);
+        try{
+            if(passwordSet){
+                const response=await authenticatedFetch("/api/state",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"verify",password})});
+                if(!response.ok){say(response.status===403?"密碼錯誤":"驗證失敗，請重試");return}
+            }
+            setRole("家長");setLogin(false);say("已進入家長模式");
+            if(settingsTab==="dailyTasks"&&window.location.hash==="#dailyTasks")goTab("家庭設定");
+        }catch{say("無法連線，請重試")}finally{verifying.current=false;setChecking(false)}
     }
-    else
-        say("密碼錯誤"); }
-    ;
     async function createFirstChild(name:string){const id=crypto.randomUUID(),next:State={...data,children:[{id,name,gender:"boy",avatar:"boy",stars:0}],dailyTaskSettings:{[id]:{...DEFAULT_DAILY_TASK_SETTINGS}}};const saved=await persist(next,{successMessage:"家庭已建立"});if(saved)setCid(id);return saved}
     if (loading)
         return <main className="loading" aria-label="正在載入家庭資料"><span className="visually-hidden">正在載入家庭資料</span></main>;
     if(loadFailed)return <FamilyLoadError account={account} onRetry={async()=>Boolean(await reloadState())}/>;
     if(!data.children.length)return account.role==="child"?<main className="family-onboarding-page"><section className="family-onboarding-card"><img src="/star-diary-logo.jpg" alt="" width={92} height={92}/><h1>目前沒有可查看的孩子</h1><p>請家庭 Owner 或 Parent 到「帳號管理」檢查你的 Child 綁定與查看權限，或在下方安全離開家庭。</p><button type="button" className="primary" onClick={()=>void signOut({callbackUrl:"/?switch=1"})}>切換 Google 帳號</button></section><section className="onboarding-account-management"><AccountManagement onMessage={say}/></section></main>:<EmptyFamilyOnboarding account={account} onCreate={createFirstChild} onMessage={say}/>;
-    return <main className={showSettingsSaveBar?"has-settings-save-bar":undefined}><PullToRefresh onRefresh={refreshAllData}/><header className="topbar"><button type="button" className="brand" aria-label="返回首頁｜星星日記" onClick={event => goTab("首頁",event.currentTarget)}><img className="brand-logo" src="/star-diary-logo.jpg" alt="" width={48} height={48}/><span className="brand-label">星星日記</span></button><nav ref={mainNavigationRef} className="main-navigation" aria-label="主要導覽">{["首頁", "任務挑戰", "星星紀錄", "資料分析", "星星寶庫", "兌換紀錄", ...(role === "家長" ? ["家庭設定", "帳號管理"] : account.role==="child" ? ["帳號管理"] : [])].map(x => <button key={x} className={tab === x ? "active" : ""} aria-current={tab===x?"page":undefined} onClick={event => goTab(x,event.currentTarget)}>{x}</button>)}<button type="button" className="nav-data-refresh" data-no-pull-refresh disabled={refreshingData} onClick={()=>void refreshAllData()}>{refreshingData?"更新中…":"↻ 重新整理資料"}</button></nav><div className="role-switch">{account.role!=="child"&&<button className={role === "家長" ? "on" : ""} onClick={enterParent}>家長</button>}<button className={role === "孩子" ? "on" : ""} onClick={event=>switchToChildMode(event.currentTarget)}>孩子</button></div><div className="signed-in-account">{account.image?<img src={account.image} alt="" referrerPolicy="no-referrer"/>:<span aria-hidden="true">G</span>}<div><strong>{account.name||"Google 使用者"}</strong><small>{account.email}</small></div><button type="button" onClick={()=>{setData(fallback);setCid("");setLoading(true);void signOut({callbackUrl:"/?switch=1"})}}>切換帳號</button></div></header><section className="shell"><div className="hello"><div><p className="eyebrow">FAMILY STAR JOURNAL</p><h1>{tab === "首頁" ? `嗨，${child.name}！今天也很棒 👋` : tab}</h1><p>{account.role==="child"?canOperateSelectedChild?"你可以查看並操作這位孩子的任務與兌換。":"你可以查看這位孩子，但操作需由家長授權。":"每位孩子都有自己的星星與完整紀錄。"}</p></div><label className="child-pill"><Avatar c={child}/><select value={cid} onChange={event => requestChildChange(event.target.value,event.currentTarget)}>{data.children.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label></div>
-    {tab === "首頁" && <><section className="hero-grid"><article className="balance-card"><p>我的星星</p><div className="big-star"><span>★</span><strong>{childBalance.total}</strong></div><small>每一次努力，都值得被看見</small></article>{account.role!=="child"&&<><QuickTemplateHomeCard/><article className="quick-card"><p>新增紀錄</p><strong>今天發生什麼事？</strong><div><button onClick={() => setRecord(true)}><span>＋★</span>加星／扣星／特殊</button></div></article></>}</section><Title text="最近紀錄"/><Entries /></>}
+    const groups=[
+        {label:"首頁",icon:"⌂",pages:["首頁"]},
+        {label:"任務",icon:"✓",pages:["任務挑戰"]},
+        {label:"獎勵",icon:"☆",pages:["星星寶庫","兌換紀錄"]},
+        {label:"紀錄",icon:"▥",pages:["星星紀錄","資料分析"]},
+        ...(role==="家長"?[{label:"管理",icon:"⚙",pages:["家庭設定","帳號管理"]}]:account.role==="child"?[{label:"帳號",icon:"⚙",pages:["帳號管理"]}]:[])
+    ];
+    const group=groups.find(item=>item.pages.includes(tab));
+    return <main className={`journal-app${showSettingsSaveBar?" has-settings-save-bar":""}${keyboardOpen?" keyboard-open":""}`}>
+        <PullToRefresh onRefresh={refreshAllData}/>
+        <header className="topbar">
+            <button type="button" className="brand" aria-label="返回首頁｜星星日記" onClick={event => goTab("首頁",event.currentTarget)}><img className="brand-logo" src="/star-diary-logo.jpg" alt="" width={48} height={48}/><span className="brand-label">星星日記</span></button>
+            <nav ref={mainNavigationRef} className="main-navigation" aria-label="主要導覽">
+                {groups.map(item=><button key={item.label} className={item===group?"active":""} aria-current={item===group?"page":undefined} aria-label={item.pages.join("、")} onClick={event=>goTab(item.pages[0],event.currentTarget)}>
+                    <span aria-hidden="true">{item.icon}</span><b>{item.label}</b>
+                </button>)}
+            </nav>
+            <button type="button" className="nav-data-refresh" aria-busy={refreshingData} aria-label={refreshingData?"更新中":"重新整理資料"} title="↻ 重新整理資料" data-no-pull-refresh disabled={refreshingData||busy} onClick={()=>void refreshAllData()}><span aria-hidden="true">{refreshingData?"…":"↻"}</span><b>{refreshingData?"更新中…":"重新整理資料"}</b></button>
+            <div className="role-switch">{account.role!=="child"&&<button className={role === "家長" ? "on" : ""} aria-pressed={role==="家長"} onClick={enterParent}>家長</button>}<button aria-pressed={role==="孩子"} className={role === "孩子" ? "on" : ""} onClick={event=>switchToChildMode(event.currentTarget)}>孩子</button></div><div className="signed-in-account">{account.image?<img src={account.image} alt="" referrerPolicy="no-referrer"/>:<span aria-hidden="true">G</span>}<div><strong>{account.name||"Google 使用者"}</strong><small>{account.email}</small></div><button type="button" onClick={()=>{setPassword("");setData(fallback);setCid("");setLoading(true);void signOut({callbackUrl:"/?switch=1"})}}>切換帳號</button></div>
+        </header>
+        <section className="shell">
+        {syncWarning&&<p className="sync-warning" role="status">連線暫時中斷，畫面可能是舊資料。請重新整理。</p>}
+        <div className="hello"><div><p className="eyebrow">{role}模式 · {child.name}</p><h1>{tab === "首頁" ? `嗨，${child.name}！今天也很棒 👋` : tab}</h1><p>{account.role==="child"?canOperateSelectedChild?"你可以查看並操作這位孩子的任務與兌換。":"你可以查看這位孩子，但操作需由家長授權。":"每位孩子都有自己的星星與完整紀錄。"}</p></div><label className="child-pill"><Avatar c={child}/><select aria-label="切換孩子" value={cid} onChange={event => requestChildChange(event.target.value,event.currentTarget)}>{data.children.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label></div>
+        {group&&group.pages.length>1&&<nav className="journal-secondary" aria-label={group.label+"分類"}>{group.pages.map(page=><button key={page} aria-current={page===tab?"page":undefined} onClick={event=>goTab(page,event.currentTarget)}>{page}</button>)}</nav>}
+    {tab === "首頁" && <>{role==="家長"&&<PendingCenter key={revisionRef.current} data={data} busy={busy} approve={approvePending}/>}<section className="hero-grid"><article className="balance-card"><p>我的星星</p><div className="big-star"><span>★</span><strong>{childBalance.total}</strong></div><small>每一次努力，都值得被看見</small></article>{account.role!=="child"&&<>{QuickTemplateHomeCard()}<article className="quick-card"><p>新增紀錄</p><strong>今天發生什麼事？</strong><div><button onClick={() => setRecord(true)}><span>＋★</span>加星／扣星／特殊</button></div></article></>}</section><Title text="最近紀錄"/>{Entries()}{entryRows.length>10&&<button className="journal-more" onClick={()=>goTab("星星紀錄")}>查看全部 {entryRows.length} 筆紀錄</button>}</>}
     {tab === "任務挑戰" && TaskChallenge()}
-    {tab === "星星紀錄" && <><div className="record-tools"><span>{role==="家長"?"新增時可指定今天或過去的發生時間":"日期與時間會自動記錄"}</span>{role === "家長" && <button className="primary" onClick={() => setRecord(true)}>＋ 新增紀錄</button>}</div><Entries /></>}
-    {tab === "星星寶庫" && <><div className="reward-top"><div><span>★</span><p>{child.name}目前有 <b>{childBalance.total}</b> 顆星星</p></div></div>{!canOperateSelectedChild&&<p className="child-readonly-notice">此帳號只有查看權限；兌換需由家長授予「可操作」。</p>}<Title text="星星獎品"/><div className="reward-grid">{data.rewards.map(r => {const cost=positiveInt(r.cost);return <article className="reward-card" key={r.id}><div className="reward-icon">{r.image?<img src={r.image} alt={r.name}/>:r.icon}</div><h3>{r.name}</h3><p><span>★</span> {cost} 顆</p><button disabled={!canOperateSelectedChild} onClick={() => { if(!canOperateSelectedChild)return say("這位孩子目前只有查看權限");if (childBalance.total < cost)return say(`星星不足，還差 ${cost - childBalance.total} 顆`); setRedeem({...r,cost,source:"star"}); }}>使用星星兌換</button></article>})}</div><Title text="特殊獎勵倉庫"/><p className="warehouse-note">獲得特殊獎勵會自動進貨；家長確認兌換後出貨，庫存為 0 時自動下架。</p><div className="reward-grid">{data.specialRewards.filter(r=>r.stock>0).map(r=><article className="reward-card special-card" key={r.id}><div className="reward-icon">{r.image?<img src={r.image} alt={r.name}/>:r.icon}</div><h3>{r.name}</h3><p>庫存 <b>{r.stock}</b> 個</p><button disabled={!canOperateSelectedChild} onClick={()=>{if(!canOperateSelectedChild)return say("這位孩子目前只有查看權限");setRedeem({...r,source:"special"})}}>直接兌換</button></article>)}</div>{!data.specialRewards.some(r=>r.stock>0)&&<p className="empty">目前沒有特殊獎勵庫存</p>}</>}
-    {tab === "兌換紀錄" && <><Title text="兌換歷史"/><div className="entries redemption-entries">{data.redemptions.filter(x => x.childId === cid).map(x => <article key={x.id}><div className="entry-icon">🎁</div><div className="entry-copy"><h3>{x.reward}</h3><small>{x.date} · {x.status==="pending"?"等待家長確認":"已完成"}</small></div><strong>{x.status==="pending"?"待確認":x.cost ? `−${x.cost} ★` : "直接兌換"}</strong>{x.status==="pending"&&<div className="redemption-actions">{role==="家長"&&<button className="primary" disabled={Boolean(redemptionBusy)} onClick={()=>confirmRedemption(x)}>確認已執行</button>}{canOperateSelectedChild&&<button className="redemption-cancel" disabled={Boolean(redemptionBusy)} onClick={()=>void cancelRedemption(x)}>{redemptionBusy===x.id?"處理中…":role==="家長"?"刪除申請":"取消申請"}</button>}</div>}</article>)}{!data.redemptions.some(x => x.childId === cid) && <p className="empty">目前還沒有兌換紀錄</p>}</div></>}
+    {tab === "星星紀錄" && <><div className="record-tools"><span>{role==="家長"?"新增時可指定今天或過去的發生時間":"日期與時間會自動記錄"}</span>{role === "家長" && <button className="primary" onClick={() => setRecord(true)}>＋ 新增紀錄</button>}</div>{Entries()}{loadMore(entryRows.length)}</>}
+    {tab === "星星寶庫" && <><div className="reward-top"><div><span>★</span><p>{child.name}目前有 <b>{childBalance.total}</b> 顆星星</p></div></div>{!canOperateSelectedChild&&<p className="child-readonly-notice">此帳號只有查看權限；兌換需由家長授予「可操作」。</p>}<Title text="星星獎品"/><div className="reward-grid">{data.rewards.map(r => {const cost=positiveInt(r.cost);return <article className="reward-card" key={r.id}><div className="reward-icon">{r.image?<img src={r.image} alt={r.name}/>:r.icon}</div><h3>{r.name}</h3><p><span>★</span> {cost} 顆</p><button disabled={!canOperateSelectedChild||childBalance.total<cost||busy} onClick={() => { if(!canOperateSelectedChild)return say("這位孩子目前只有查看權限");if (childBalance.total < cost)return say(`星星不足，還差 ${cost - childBalance.total} 顆`); setRedeem({...r,cost,source:"star"}); }}>{childBalance.total<cost?`還差 ${cost-childBalance.total} 顆`:"使用星星兌換"}</button></article>})}</div><Title text="特殊獎勵倉庫"/><p className="warehouse-note">獲得特殊獎勵會自動進貨；家長確認兌換後出貨，庫存為 0 時自動下架。</p><div className="reward-grid">{data.specialRewards.filter(r=>r.stock>0).map(r=><article className="reward-card special-card" key={r.id}><div className="reward-icon">{r.image?<img src={r.image} alt={r.name}/>:r.icon}</div><h3>{r.name}</h3><p>庫存 <b>{r.stock}</b> 個</p><button disabled={!canOperateSelectedChild} onClick={()=>{if(!canOperateSelectedChild)return say("這位孩子目前只有查看權限");setRedeem({...r,source:"special"})}}>{role==="家長"?"直接兌換":"申請兌換"}</button></article>)}</div>{!data.specialRewards.some(r=>r.stock>0)&&<p className="empty">目前沒有特殊獎勵庫存</p>}</>}
+    {tab === "兌換紀錄" && <><Title text="兌換歷史"/><div className="entries redemption-entries">{redemptionRows.slice(0,historySize).map(x => <article key={x.id}><div className="entry-icon">🎁</div><div className="entry-copy"><h3>{x.reward}</h3><small>{x.date} · {x.status==="pending"?"等待家長確認":"已完成"}</small></div><strong>{x.source==="special"?"庫存 1 個":`−${redemptionStarCost(x)} ★`}</strong>{x.status==="pending"&&<div className="redemption-actions">{role==="家長"&&<button className="primary" disabled={busy||Boolean(redemptionBusy)} onClick={()=>confirmRedemption(x)}>確認已交付</button>}{canOperateSelectedChild&&<button className="redemption-cancel" disabled={busy||Boolean(redemptionBusy)} onClick={()=>void cancelRedemption(x)}>{role==="家長"?"刪除申請":"取消申請"}</button>}</div>}</article>)}{!redemptionRows.length && <p className="empty">目前還沒有兌換紀錄</p>}</div>{loadMore(redemptionRows.length)}</>}
     {tab === "資料分析" && <Analytics key={child.id} data={data} child={child} onRefresh={refreshAnalytics} todayKey={todayKey} isParent={role==="家長"&&account.role!=="child"} onAdjustTask={adjustTaskFromAnalytics} onHabitAction={runHabitAction}/>}
     {tab === "家庭設定" && role === "家長" && Settings()}
-    {tab === "帳號管理" && (account.role==="child"||role === "家長") && <AccountManagement onMessage={say}/>}</section>{showSettingsSaveBar&&<aside className={`settings-save-bar${keyboardOpen?" is-keyboard-open":""}`} role="region" aria-label="設定儲存操作" aria-busy={savingSettings||imageUploading}><div className="settings-save-bar-inner"><div className="settings-save-status" role="status" aria-live="polite"><span aria-hidden="true">⚙️</span><strong>{imageUploading?"圖片上傳中…":savingSettings?"正在儲存設定…":invalidIntegerFields.size?"請修正空白或超出範圍的數字":"你有尚未儲存的設定"}</strong></div><div className="settings-save-actions"><button type="button" className="settings-save-cancel" disabled={savingSettings||imageUploading} onClick={()=>restoreSettingsSnapshot()}>取消</button><button type="button" className="settings-save-submit" disabled={savingSettings||imageUploading} onClick={()=>void saveAllSettings()}>{imageUploading?"圖片上傳中…":savingSettings?"儲存中…":"儲存"}</button></div></div></aside>}{record&&account.role!=="child"&&<RecordModal templates={data.templates} allowBackdate={role==="家長"} onClose={()=>setRecord(false)} onSave={addEntry} onValidationError={say}/>} {redeem && <RedeemModal />}{quickConfirm&&account.role!=="child" && <QuickConfirmModal />}{taskConfirm&&<div className="modal-back"><section className="modal quick-confirm-modal"><button className="close" aria-label="關閉任務確認" onClick={()=>setTaskConfirm(null)}>×</button><h2>{taskConfirm.date===addCalendarDays(todayKey,-1)?"補登昨天任務？":"確認完成任務"}</h2><div className="confirm-box"><p>任務<strong>{taskConfirm.iconSnapshot} {taskConfirm.titleSnapshot}</strong></p><p>獎勵<strong>＋{taskConfirm.rewardStarsSnapshot} ⭐</strong></p><p>記錄對象<strong>{child.name}</strong></p>{taskConfirm.date===addCalendarDays(todayKey,-1)?<><p>紀錄日期<strong>{taskConfirm.date.replaceAll("-","/")}</strong></p><p>完成後<strong>將計入昨天的星星、完成率與連續達標</strong></p></>:<p>生效方式<strong>{taskSettingsForChild(data.dailyTaskSettings,cid).completionMode==="approval"?"送出後等待家長確認":"完成後立即加星"}</strong></p>}</div><div className="record-actions"><button className="save" disabled={Boolean(taskBusy)} onClick={()=>{const target=taskConfirm,isBackfill=target.date===addCalendarDays(todayKey,-1);setTaskConfirm(null);void runTaskAction(target,isBackfill?"backfill":"complete")}}>{taskConfirm.date===addCalendarDays(todayKey,-1)?"確認補登":"確認完成"}</button><button type="button" className="cancel-action" onClick={()=>setTaskConfirm(null)}>取消</button></div></section></div>}{crop&&<CropModal target={crop} onCancel={cancelCrop} onError={cropError} onConfirm={saveCrop}/>} {login && <div className="modal-back"><section className="modal parent-login-modal"><button className="close" aria-label="關閉家長登入" onClick={() => setLogin(false)}>×</button><h2>輸入家長密碼</h2><SecretField label="家長密碼" name="parent-login-password" value={password} onChange={setPassword} autoComplete="current-password" autoFocus/><button type="button" className="save" onClick={()=>void verify()}>進入家長模式</button><button type="button" className="forgot-password-link" onClick={()=>{setLogin(false);setForgotPassword(true)}}>忘記密碼？</button></section></div>}{forgotPassword&&<ForgotPasswordModal security={securityInfo} onClose={()=>setForgotPassword(false)} onMessage={say} onPayload={(payload,newPassword)=>{applyServerPayload(payload,{replaceSettings:true,establishBaseline:true});setPassword(newPassword)}}/>}{pendingSettingsIntent&&<UnsavedSettingsModal returnFocus={intentTriggerRef.current} onContinue={continueEditing} onDiscard={discardAndContinue}/>} {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}</main>;
+    {tab === "帳號管理" && (account.role==="child"||role === "家長") && <AccountManagement onMessage={say}/>}</section>{showSettingsSaveBar&&<aside className={`settings-save-bar${keyboardOpen?" is-keyboard-open":""}`} role="region" aria-label="設定儲存操作" aria-busy={savingSettings||imageUploading}><div className="settings-save-bar-inner"><div className="settings-save-status" role="status" aria-live="polite"><span aria-hidden="true">⚙️</span><strong>{imageUploading?"圖片上傳中…":savingSettings?"正在儲存設定…":invalidIntegerFields.size?"請修正空白或超出範圍的數字":"你有尚未儲存的設定"}</strong></div><div className="settings-save-actions"><button type="button" className="settings-save-cancel" disabled={savingSettings||imageUploading} onClick={()=>restoreSettingsSnapshot()}>取消</button><button type="button" className="settings-save-submit" disabled={savingSettings||imageUploading} onClick={()=>void saveAllSettings()}>{imageUploading?"圖片上傳中…":savingSettings?"儲存中…":"儲存"}</button></div></div></aside>}{record&&account.role!=="child"&&<RecordModal templates={data.templates} allowBackdate={role==="家長"} onClose={()=>setRecord(false)} onSave={addEntry} onValidationError={say}/>} {redeem && RedeemModal()}{quickConfirm&&account.role!=="child" && QuickConfirmModal()}{taskConfirm&&<div className="modal-back"><section className="modal quick-confirm-modal"><button className="close" aria-label="關閉任務確認" onClick={()=>setTaskConfirm(null)}>×</button><h2>{taskConfirm.date===addCalendarDays(todayKey,-1)?"補登昨天任務？":"確認完成任務"}</h2><div className="confirm-box"><p>任務<strong>{taskConfirm.iconSnapshot} {taskConfirm.titleSnapshot}</strong></p><p>獎勵<strong>＋{taskConfirm.rewardStarsSnapshot} ⭐</strong></p><p>記錄對象<strong>{child.name}</strong></p>{taskConfirm.date===addCalendarDays(todayKey,-1)?<><p>紀錄日期<strong>{taskConfirm.date.replaceAll("-","/")}</strong></p><p>完成後<strong>將計入昨天的星星、完成率與連續達標</strong></p></>:<p>生效方式<strong>{taskSettingsForChild(data.dailyTaskSettings,cid).completionMode==="approval"?"送出後等待家長確認":"完成後立即加星"}</strong></p>}</div><div className="record-actions"><button className="save" disabled={Boolean(taskBusy)} onClick={()=>{const target=taskConfirm,isBackfill=target.date===addCalendarDays(todayKey,-1);setTaskConfirm(null);void runTaskAction(target,isBackfill?"backfill":"complete")}}>{taskConfirm.date===addCalendarDays(todayKey,-1)?"確認補登":"確認完成"}</button><button type="button" className="cancel-action" onClick={()=>setTaskConfirm(null)}>取消</button></div></section></div>}{crop&&<CropModal target={crop} onCancel={cancelCrop} onError={cropError} onConfirm={saveCrop}/>} {login && <div className="modal-back"><form className="modal parent-login-modal" role="dialog" aria-modal="true" aria-label="進入家長模式" onSubmit={e=>{e.preventDefault();void verify()}}>
+        <button type="button" className="close" aria-label="關閉家長登入" disabled={checking} onClick={()=>{setPassword("");setLogin(false)}}>×</button>
+        <h2>{passwordSet?"輸入家長密碼":"開始設定家庭"}</h2>
+        {passwordSet&&<SecretField label="家長密碼" name="parent-login-password" value={password} onChange={setPassword} autoComplete="current-password" initialFocus disabled={checking}/>}
+        <button type="submit" className="save" disabled={checking}>{checking?"驗證中…":"進入家長模式"}</button>
+        {passwordSet&&<button type="button" className="forgot-password-link" disabled={checking} onClick={()=>{setPassword("");setLogin(false);setForgotPassword(true)}}>忘記密碼？</button>}
+    </form></div>}{forgotPassword&&<ForgotPasswordModal security={securityInfo} onClose={()=>setForgotPassword(false)} onMessage={say} onPayload={(payload)=>{applyServerPayload(payload,{replaceSettings:true,establishBaseline:true});setPassword("");setLogin(true)}}/>}{pendingSettingsIntent&&<UnsavedSettingsModal returnFocus={intentTriggerRef.current} onContinue={continueEditing} onDiscard={discardAndContinue}/>} {(journalBusy||taskBusy||toast)&&<div className="toast" role="status" aria-live="polite">{journalBusy||taskBusy?"處理中…":toast}</div>}</main>;
     async function runTaskAction(taskRecord:DailyTaskRecord,operation:"complete"|"backfill"|"backfill_current_definition"|"approve"|"reject"|"skip"|"restore"|"undo"){
-        if(taskBusy)return;setTaskBusy(taskRecord.id);
+        if(taskBusy||journalLock.current||refreshPromiseRef.current)return;journalLock.current=true;setTaskBusy(taskRecord.id);
         try{
             const childAction=role==="孩子"&&operation==="complete",backfillAction=role==="家長"&&(operation==="backfill"||operation==="backfill_current_definition"),payload=childAction?{action:"child_daily_task_complete",recordId:taskRecord.id,childId:cid}:operation==="backfill_current_definition"?{action:"parent_daily_task_backfill_current_definition",definitionId:taskRecord.definitionId,childId:cid,password}:backfillAction?{action:"parent_daily_task_backfill",recordId:taskRecord.id,childId:cid,password}:{action:"parent_daily_task_action",recordId:taskRecord.id,operation,password},response=await authenticatedFetch("/api/state",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)}),result=await response.json();
             if(!response.ok)throw new Error(result.error||"任務更新失敗");
@@ -939,7 +1104,7 @@ export default function App({account}:{account:SignedInAccount}) {
             if(childAction) say(updated?.status==="pending_approval"?"已送出，等待家長確認":"任務完成，星星已加入！");
             else if(backfillAction)say(`✅ 已${operation==="backfill_current_definition"?"依目前設定":""}補登昨天任務｜${taskRecord.titleSnapshot}｜＋${taskRecord.rewardStarsSnapshot} ⭐｜已記錄於 ${taskRecord.date.replaceAll("-","/")}`);
             else say(operation==="skip"?`已標記${taskRecord.date===addCalendarDays(todayKey,-1)?"昨天":"今日"}不適用`:operation==="restore"?"已恢復為待完成":operation==="undo"?"已撤銷完成並修正星星":operation==="reject"?"已退回給孩子":"任務已完成");
-        }catch(error){setTaskSyncError(!await reloadState());say(error instanceof Error?error.message:"任務更新失敗")}finally{setTaskBusy("")}
+        }catch(error){setTaskSyncError(!await reloadState());say(error instanceof Error?error.message:"任務更新失敗")}finally{journalLock.current=false;setTaskBusy("")}
     }
     function adjustTaskFromAnalytics(taskId:string){
         setSettingsTab("dailyTasks");
@@ -948,7 +1113,8 @@ export default function App({account}:{account:SignedInAccount}) {
         window.setTimeout(()=>document.getElementById(`daily-task-setting-${taskId}`)?.scrollIntoView({block:"center",behavior:"smooth"}),80);
     }
     async function runHabitAction(taskId:string,operation:"graduate"|"reactivate"){
-        if(taskBusy)return false;
+        if(taskBusy||journalLock.current||refreshPromiseRef.current)return false;
+        journalLock.current=true;
         setTaskBusy(`habit-${taskId}`);
         try{
             const response=await authenticatedFetch("/api/state",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"parent_daily_task_habit_action",definitionId:taskId,operation,password})}),result=await response.json();
@@ -956,17 +1122,19 @@ export default function App({account}:{account:SignedInAccount}) {
             applyServerPayload(result,{replaceSettings:true,establishBaseline:true});
             say(operation==="graduate"?"🎓 已標記為養成習慣，之後不再每日排定":"已重新啟用，將從今天開始排定任務");
             return true;
-        }catch(error){say(error instanceof Error?error.message:"習慣狀態更新失敗");return false}finally{setTaskBusy("")}
+        }catch(error){say(error instanceof Error?error.message:"習慣狀態更新失敗");return false}finally{journalLock.current=false;setTaskBusy("")}
     }
     async function syncDailyTasks(showFeedback=false){
-        if(taskBusy)return false;
+        if(taskBusy||journalLock.current||syncLock.current)return false;
+        syncLock.current=true;
         if(showFeedback)setTaskBusy("sync");
         try{
-            const ok=await reloadState();
+            const ok=await reloadState(!showFeedback);
             setTaskSyncError(!ok);
             if(showFeedback)say(ok?"今日任務已重新同步":"同步失敗，請檢查網路後再試");
             return ok;
         }finally{
+            syncLock.current=false;
             if(showFeedback)setTaskBusy("");
         }
     }
@@ -1006,20 +1174,20 @@ export default function App({account}:{account:SignedInAccount}) {
             {currentDefinitionConfirm&&<div className="modal-back"><section className="modal quick-confirm-modal"><button className="close" aria-label="關閉補登確認" onClick={()=>setCurrentDefinitionConfirm(null)}>×</button><h2>補登昨天任務？</h2><p className="task-current-definition-warning">此任務並非昨天原本排定，是依目前最新設定補登到昨天。</p><div className="confirm-box"><p>任務<strong>{currentDefinitionConfirm.iconSnapshot} {currentDefinitionConfirm.titleSnapshot}</strong></p><p>獎勵<strong>＋{currentDefinitionConfirm.rewardStarsSnapshot} ⭐</strong></p><p>記錄對象<strong>{child.name}</strong></p><p>紀錄日期<strong>{currentDefinitionConfirm.date.replaceAll("-","/")}</strong></p></div><div className="record-actions"><button className="save" disabled={Boolean(taskBusy)} onClick={()=>{const target=currentDefinitionConfirm;setCurrentDefinitionConfirm(null);void runTaskAction(target,"backfill_current_definition")}}>確認補登</button><button type="button" className="cancel-action" onClick={()=>setCurrentDefinitionConfirm(null)}>取消</button></div></section></div>}
         </div>;
     }
-    function quick(t: Template) { const count=Math.max(1,Math.abs(Math.floor(Number(t.amount)||1))),amount = t.type === "deduct" ? -count : count,sourceType:Entry["sourceType"]=t.type==="deduct"?"quick_deduct":t.type==="special"?"special_reward":"quick_add"; void addEntry(t.title, amount, t.type,undefined,sourceType); }
-    function QuickConfirmModal(){const t=quickConfirm!,count=positiveInt(t.amount),typeName=t.type==="star"?"加星":t.type==="deduct"?"扣星":"特殊獎勵",amount=t.type==="special"?`${count} 個`:`${t.type==="deduct"?"−":"＋"}${count} 顆`;return <div className="modal-back"><section className="modal quick-confirm-modal"><button className="close" onClick={()=>setQuickConfirm(null)}>×</button><h2>確認新增紀錄</h2><div className="confirm-box"><p>項目<strong>{t.title}</strong></p><p>類型<strong className={t.type==="deduct"?"summary-deduct":""}>{typeName}</strong></p><p>數量<strong>{amount}</strong></p><p>記錄對象<strong>{child.name}</strong></p></div><p className="confirmation-note">{role==="孩子"?"確認送出後，會等待家長確認才正式計入。":"確認後會立即加入星星紀錄。"}</p><div className="record-actions"><button className="save" onClick={()=>{const selected=t;setQuickConfirm(null);quick(selected)}}>確認新增</button><button type="button" className="cancel-action" onClick={()=>setQuickConfirm(null)}>取消</button></div></section></div>}
+    function quick(t: Template) { const count=Math.max(1,Math.abs(Math.floor(Number(t.amount)||1))),amount = t.type === "deduct" ? -count : count,sourceType:Entry["sourceType"]=t.type==="deduct"?"quick_deduct":t.type==="special"?"special_reward":"quick_add"; return addEntry(t.title, amount, t.type,undefined,sourceType); }
+    function QuickConfirmModal(){const t=quickConfirm!,count=positiveInt(t.amount),typeName=t.type==="star"?"加星":t.type==="deduct"?"扣星":"特殊獎勵",amount=t.type==="special"?`${count} 個`:`${t.type==="deduct"?"−":"＋"}${count} 顆`;return <div className="modal-back"><section className="modal quick-confirm-modal"><button className="close" aria-label="關閉快速紀錄" disabled={busy} onClick={()=>setQuickConfirm(null)}>×</button><h2>確認新增紀錄</h2><div className="confirm-box"><p>項目<strong>{t.title}</strong></p><p>類型<strong className={t.type==="deduct"?"summary-deduct":""}>{typeName}</strong></p><p>數量<strong>{amount}</strong></p><p>記錄對象<strong>{child.name}</strong></p></div><p className="confirmation-note">{role==="孩子"?"確認送出後，會等待家長確認才正式計入。":"確認後會立即加入星星紀錄。"}</p><div className="record-actions"><button className="save" disabled={busy} onClick={async()=>{if(await quick(t))setQuickConfirm(null)}}>{busy?"處理中…":"確認新增"}</button><button type="button" className="cancel-action" disabled={busy} onClick={()=>setQuickConfirm(null)}>取消</button></div></section></div>}
     function openQuickIndicatorSettings(){setSettingsTab("quickActions");window.history.replaceState(window.history.state,"",`${window.location.pathname}${window.location.search}#quickActions`);goTab("家庭設定")}
     function QuickTemplateHomeCard(){
         const renderGroup=(type:QuickTemplateType,title:string,empty:string)=>{const items=quickTemplatesByType[type];return <section className={`home-template-group home-template-${type}`} key={type}><h3>{title}</h3>{items.length?<div className="home-template-buttons">{items.map(template=><button type="button" key={template.id} className={type==="deduct"?"deduct-pick":type==="special"?"special-pick":undefined} onClick={()=>setQuickConfirm(template)}><span aria-hidden="true">{type==="star"?"＋":type==="deduct"?"−":"🎉"}{positiveInt(template.amount)}</span><span>{template.title}</span></button>)}</div>:<div className="home-template-empty"><span>{empty}</span>{role==="家長"&&<button type="button" onClick={openQuickIndicatorSettings}>前往設定</button>}</div>}</section>};
         return <article className="week-card"><p>快速選取指標</p><div className="home-template-groups">{renderGroup("star","⭐ 快速加星","尚未設定快速加星指標。")}{renderGroup("deduct","➖ 快速扣星","尚未設定快速扣星指標。")}{quickTemplatesByType.special.length>0&&renderGroup("special","🎁 快速特殊獎勵","尚未設定特殊獎勵。")}</div></article>;
     }
-    function specialStock(list:Reward[],title:string,amount:number){const found=list.find(r=>r.name.trim()===title.trim());const next=found?list.map(r=>r.id===found.id?{...r,stock:Math.max(0,r.stock+amount)}:r):amount>0?[...list,{id:crypto.randomUUID(),icon:"🎁",name:title.trim(),cost:0,stock:amount,source:"special" as const}]:list;return next.filter(r=>r.stock>0)}
+
     async function addEntry(title: string, amount: number, type: Entry["type"], selectedOccurredAt?:string,sourceType:Entry["sourceType"]="manual") {
         const count=positiveInt(amount),pending=role==="孩子",createdAt=new Date().toISOString(),occurredAt=role==="家長"?(selectedOccurredAt||createdAt):undefined;
         if(occurredAt&&Date.parse(occurredAt)>Date.now()){say("紀錄時間不可晚於現在");return false}
-        const e:Entry = { id: crypto.randomUUID(), childId: cid, title:title.trim(), amount: count, type, date: formatTaipeiOccurrence(occurredAt||createdAt),...(occurredAt?{occurredAt}:{}),createdAt,status:pending?"pending":"completed",...(pending?{}:{sourceType:type==="special"?"special_reward":sourceType}) };
-        const next = { ...data, entries: [e, ...data.entries],specialRewards:!pending&&type==="special"?specialStock(data.specialRewards,title,count):data.specialRewards };
-        return pending?submitPending("child_entry",e,next):persist(next);
+        const retryKey=JSON.stringify([pending,cid,type,title.trim(),count,selectedOccurredAt,sourceType]);
+        const e:Entry={id:retryId(retryKey),childId:cid,title:title.trim(),amount:count,type,date:formatTaipeiOccurrence(occurredAt||createdAt),...(selectedOccurredAt&&occurredAt?{occurredAt}:{}),createdAt,status:pending?"pending":"completed",...(pending?{}:{sourceType:type==="special"?"special_reward":sourceType})};
+        return sendOperation(pending?{action:"child_entry",record:e}:{action:"add_entry",record:e,password},pending?"已送出，等待家長確認":`${child.name} · ${e.title} 已記錄`,retryKey);
     }
     async function uploadImage(f:File,kind:"avatar"|"reward"){
         if(f.type!=="image/webp"||!f.name.toLowerCase().endsWith(".webp")){say("圖片尚未完成 WebP 安全處理");return null}
@@ -1045,74 +1213,61 @@ export default function App({account}:{account:SignedInAccount}) {
         const uploadId=`reward-upload-${reward.id}`,selectedAsset=data.rewardIconLibrary.find(asset=>rewardImageIdentity(asset.image)===rewardImageIdentity(reward.image||"")),builtin=BUILTIN_REWARD_ICONS.find(item=>item.value===reward.icon),icons=builtin||!reward.icon?BUILTIN_REWARD_ICONS:[{value:reward.icon,name:"原有圖示"},...BUILTIN_REWARD_ICONS];
         return <div className="reward-media-control"><div className={`reward-current-preview${reward.image?" has-image":""}`}>{reward.image?<img src={reward.image} alt={`${reward.name}目前圖片`}/>:<span aria-label={builtin?.name||"目前圖示"}>{reward.icon||"🎁"}</span>}</div><div className="reward-media-actions"><details className="reward-icon-picker"><summary aria-label={`選擇「${reward.name}」的圖示`}><span className="picker-current">{reward.image?<img src={reward.image} alt=""/>:<b>{reward.icon||"🎁"}</b>}<span>{reward.image?(selectedAsset?.name||"我的圖片"):(builtin?.name||"原有圖示")}</span></span><span className="picker-prompt">選擇圖示⌄</span></summary><div className="reward-icon-menu"><h4>內建圖示</h4><div className="builtin-icon-options">{icons.map(item=><button type="button" key={item.value} aria-pressed={!reward.image&&reward.icon===item.value} onClick={event=>{chooseBuiltinRewardIcon(reward.id,item.value);event.currentTarget.closest("details")?.removeAttribute("open")}}><span className="builtin-option-icon" aria-hidden="true">{item.value}</span><span>{item.name}</span></button>)}</div><h4>我的圖片</h4>{data.rewardIconLibrary.length?<div className="uploaded-icon-options">{data.rewardIconLibrary.map(asset=><button type="button" key={asset.id} aria-pressed={rewardImageIdentity(reward.image||"")===rewardImageIdentity(asset.image)} onClick={event=>{chooseUploadedRewardIcon(reward.id,asset.image);event.currentTarget.closest("details")?.removeAttribute("open")}}><img src={asset.image} alt=""/><span>{asset.name}</span></button>)}</div>:<p className="icon-library-empty">上傳圖片後，會自動保存在這裡供所有獎品使用。</p>}</div></details><label className="reward-upload-action" htmlFor={uploadId}>＋ 上傳圖片</label><input id={uploadId} className="file-input" type="file" accept="image/*" onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value="";if(file)startCrop(file,"reward",reward.id)}}/></div></div>;
     }
-    function removeEntry(e: Entry) { if(e.sourceType==="daily_task")return say("每日任務紀錄請到「任務挑戰」撤銷，星星會同步修正");persist({ ...data, entries: data.entries.filter(x => x.id !== e.id),specialRewards:e.type==="special"&&e.status!=="pending"?specialStock(data.specialRewards,e.title,-e.amount):data.specialRewards }); }
-    function approveEntry(e:Entry){persist({...data,entries:data.entries.map(x=>x.id===e.id?{...x,status:"completed"}:x),specialRewards:e.type==="special"?specialStock(data.specialRewards,e.title,e.amount):data.specialRewards})}
-    async function confirmRedemption(red:Redeem) {
-        if (redemptionActionRef.current || red.status !== "pending") return;
-        redemptionActionRef.current = true;
-        setRedemptionBusy(red.id);
-        try {
-            const response = await authenticatedFetch("/api/state", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                    action: "confirm_redemption",
-                    recordId: red.id,
-                    childId: red.childId,
-                    password
-                })
-            });
-            const result = await response.json().catch(() => null);
-            if (!response.ok || !result?.state) throw new Error(result?.error || (response.status >= 500 ? "伺服器暫時無法完成確認，請稍後重試；同一筆不會重複扣星" : "兌換確認失敗，請重新整理後再試"));
-            applyServerPayload(result);
-            say("兌換已確認");
-        } catch (error) {
-            say(error instanceof Error && error.name !== "TypeError" ? error.message : "連線中斷，尚未取得確認結果；可重試同一筆，不會重複扣星");
-        } finally {
-            redemptionActionRef.current = false;
-            setRedemptionBusy("");
-        }
+    function removeEntry(e:Entry){
+        if(e.sourceType==="daily_task")return say("每日任務紀錄請到「任務挑戰」撤銷，星星會同步修正");
+        return sendOperation({action:"remove_entry",password,record:{id:e.id,childId:e.childId},expectedRevision:revisionRef.current},"已刪除紀錄");
     }
-    async function cancelRedemption(red:Redeem) {
-        if (redemptionActionRef.current || red.status !== "pending") return;
-        const actionLabel = role === "家長" ? "刪除" : "取消";
-        if (!window.confirm(`確定${actionLabel}「${red.reward}」的兌換申請？\n這筆申請尚未扣除星星。`)) return;
-        redemptionActionRef.current = true;
+    function approveEntry(e:Entry){return approvePending([{kind:"entry",id:e.id,childId:e.childId}])}
+    async function confirmRedemption(red:Redeem){
+        if(journalLock.current||red.status!=="pending")return;
+        const cost=red.source==="special"?"扣庫存 1 個":"扣 "+redemptionStarCost(red)+" 顆星";
+        if(!window.confirm(`確認已交給 ${child.name}「${red.reward}」？\n${cost}`))return;
         setRedemptionBusy(red.id);
-        try {
-            const response = await authenticatedFetch("/api/state", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                    action: "cancel_redemption",
-                    recordId: red.id,
-                    childId: red.childId
-                })
-            }), result = await response.json();
-            if (!response.ok) throw new Error(result.error || "取消兌換申請失敗");
-            applyServerPayload(result);
-            say(role === "家長" ? "已刪除兌換申請" : "已取消兌換申請");
-        } catch (error) {
-            await reloadState();
-            say(error instanceof Error ? error.message : "取消兌換申請失敗");
-        } finally {
-            redemptionActionRef.current = false;
-            setRedemptionBusy("");
-        }
+        try{await sendOperation({action:"confirm_redemption",recordId:red.id,childId:red.childId,password},"兌換已確認")}
+        finally{setRedemptionBusy("")}
+    }
+    async function cancelRedemption(red:Redeem){
+        if(journalLock.current||red.status!=="pending")return;
+        const actionLabel=role==="家長"?"刪除":"取消";
+        if(!window.confirm(`確定${actionLabel} ${child.name}「${red.reward}」的兌換申請？\n這筆申請尚未扣除星星。`))return;
+        setRedemptionBusy(red.id);
+        try{await sendOperation({action:"cancel_redemption",recordId:red.id,childId:red.childId},role==="家長"?"已刪除兌換申請":"已取消兌換申請")}
+        finally{setRedemptionBusy("")}
     }
     function addOfficialTasks(configs:OfficialTaskAddConfig[]){
         const instant=new Date().toISOString(),customStart=Math.max(-1,...data.dailyTasks.map(task=>task.customOrder??task.sortOrder))+1;
         const additions:DailyTaskDefinition[]=configs.map(({task,title,weekdays,applicableChildIds,enabled},index)=>({id:crypto.randomUUID(),title,icon:task.icon,rewardStars:task.suggestedStars,weekdays,applicableChildIds,enabled,sourceType:"official",sourceOfficialTaskId:task.id,timeSlot:task.timeSlot,sortOrder:TIME_SLOT_META[task.timeSlot].order*1000+task.sortOrder,customOrder:customStart+index,createdAt:instant,updatedAt:instant,scheduleStart:todayKey}));
         editSettings(current=>({...current,dailyTasks:[...current.dailyTasks,...additions]}));say(`已加入 ${additions.length} 項家庭每日任務，記得儲存設定`);
     }
+    function loadMore(total:number){
+        if(historySize>=total)return null;
+        return <button className="journal-more" onClick={()=>setHistorySize(value=>value+30)}>再顯示 {Math.min(total-historySize,30)} 筆 · 已顯示 {historySize}／{total}</button>;
+    }
     function Entries() {
-        const rows=data.entries.filter(entry=>entry.childId===cid).sort((a,b)=>entryTimestamp(b)-entryTimestamp(a));
+        const rows=entryRows.slice(0,tab==="首頁"?10:historySize);
         return <div className="entries">{rows.map(entry=>{
             const created=entry.createdAt?Date.parse(entry.createdAt):Number.NaN,occurred=entry.occurredAt?Date.parse(entry.occurredAt):Number.NaN,backfilled=Number.isFinite(created)&&Number.isFinite(occurred)&&created-occurred>60_000;
-            return <article key={entry.id} className={entry.status==="revoked"?"entry-revoked":""}><div className="entry-icon">{entry.sourceType==="daily_task"?"📋":entry.type === "special" ? "🎉" : entry.type === "star" ? "✨" : "📝"}</div><div className="entry-copy"><h3>{entry.title}{entry.type==="special"&&` × ${entry.amount}`}</h3><small>{entry.date} · {entry.status==="pending"?"等待家長確認":entry.status==="revoked"?"已撤銷":"已完成"}{backfilled&&<span className="backfilled-badge" title={`發生時間：${formatTaipeiOccurrence(entry.occurredAt!)}\n補登時間：${formatTaipeiOccurrence(entry.createdAt!)}`}>補登</span>}</small></div><strong className={entry.type === "deduct" ? "red" : ""}>{entry.status==="pending"?"待確認":entry.status==="revoked"?"已撤銷":entry.type === "special" ? "特殊獎勵" : `${entry.type === "star" ? "+" : "−"}${entry.amount} ★`}</strong>{role === "家長"&&entry.status==="pending"&&<button className="primary" onClick={()=>approveEntry(entry)}>確認</button>}{role === "家長"&&entry.sourceType!=="daily_task"&&entry.status!=="revoked"&&<button className="delete" onClick={() => confirm("確定刪除這筆紀錄？") && removeEntry(entry)}>刪除</button>}</article>;
+            return <article key={entry.id} className={entry.status==="revoked"?"entry-revoked":""}><div className="entry-icon">{entry.sourceType==="daily_task"?"📋":entry.type === "special" ? "🎉" : entry.type === "star" ? "✨" : "📝"}</div><div className="entry-copy"><h3>{entry.title}{entry.type==="special"&&` × ${entry.amount}`}</h3><small>{entry.date} · {entry.status==="pending"?"等待家長確認":entry.status==="revoked"?"已撤銷":"已完成"}{backfilled&&<span className="backfilled-badge" title={`發生時間：${formatTaipeiOccurrence(entry.occurredAt!)}\n補登時間：${formatTaipeiOccurrence(entry.createdAt!)}`}>補登</span>}</small></div><strong className={entry.type === "deduct" ? "red" : ""}>{entry.status==="revoked"?"已撤銷":entry.type === "special" ? "特殊獎勵" : `${entry.type === "star" ? "+" : "−"}${entry.amount} ★`}</strong>{role === "家長"&&entry.status==="pending"&&<button className="primary" disabled={busy} onClick={()=>confirm(`確認 ${child.name}「${entry.title}」${entry.type==="deduct"?"−":"＋"}${entry.amount}${entry.type==="special"?" 個":" ★"}？`)&&approveEntry(entry)}>確認</button>}{role === "家長"&&entry.sourceType!=="daily_task"&&entry.status!=="revoked"&&<details className="entry-tools"><summary aria-label={entry.title+" 的更多操作"}>•••</summary><button className="delete" disabled={busy} onClick={()=>confirm(`確定刪除 ${child.name} 的「${entry.title}」？`)&&removeEntry(entry)}>刪除</button></details>}</article>;
         })}{!rows.length && <p className="empty">尚無紀錄</p>}</div>;
     }
-    function RedeemModal() { const r = redeem!, special=r.source==="special",cost=special?0:r.cost,remain=childBalance.total-cost; return <div className="modal-back"><section className="modal"><button className="close" onClick={() => setRedeem(null)}>×</button><h2>{role==="孩子"?"提出兌換申請":"確認兌換"} {r.icon}</h2><div className="confirm-box"><p>兌換項目<strong>{r.name}</strong></p><p>兌換方式<strong>{special?"特殊獎勵庫存":"使用星星"}</strong></p><p>本次使用<strong>{special?"庫存 1 個":`${cost} 顆`}</strong></p><p>確認後剩餘<strong>{special?`${Math.max(0,r.stock-1)} 個`:`${remain} 顆`}</strong></p></div><button className="save" onClick={() => { const red:Redeem = { id: crypto.randomUUID(), childId: cid, reward: r.name, cost, date: now(),status:role==="孩子"?"pending":"completed",source:special?"special":"star" }, next = role==="孩子"?{...data,redemptions:[red,...data.redemptions]}:{ ...data, redemptions: [red, ...data.redemptions],specialRewards:special?specialStock(data.specialRewards,r.name,-1):data.specialRewards }; if(role==="孩子")submitPending("child_redemption",red,next);else persist(next); setRedeem(null); setTab("兌換紀錄"); }}>{role==="孩子"?"送出，等待家長確認":"確認已出貨"}</button></section></div>; }
+    function RedeemModal() {
+        const r=redeem!,special=r.source==="special",cost=special?0:r.cost,remain=childBalance.total-cost,pending=role==="孩子";
+        async function submit(){
+            const key=JSON.stringify(["redeem",cid,r.id,cost,pending]);
+            const red={id:retryId(key),childId:cid,rewardId:r.id,reward:r.name,cost,date:now(),status:pending?"pending":"completed",source:special?"special":"star"};
+            const ok=await sendOperation(pending?{action:"child_redemption",record:red}:{action:"redeem_now",record:red,password},pending?"已送出，等待家長確認":"已完成兌換",key);
+            if(ok){setRedeem(null);setHistorySize(30);setTab("兌換紀錄")}
+        }
+        return <div className="modal-back"><section className="modal" role="dialog" aria-modal="true" aria-label="兌換確認">
+            <button className="close" aria-label="關閉兌換" disabled={busy} onClick={()=>setRedeem(null)}>×</button>
+            <h2>{pending?"提出兌換申請":"確認兌換"} {r.icon}</h2>
+            <div className="confirm-box"><p>孩子<strong>{child.name}</strong></p><p>兌換項目<strong>{r.name}</strong></p>
+                <p>本次使用<strong>{special?"庫存 1 個":cost+" 顆"}</strong></p>
+                <p>確認後剩餘<strong>{special?Math.max(0,r.stock-1)+" 個":remain+" 顆"}</strong></p>
+            </div>
+            <button className="save" disabled={busy||(!special&&remain<0)} onClick={()=>void submit()}>{busy?"處理中…":pending?"送出，等待家長確認":"確認已出貨"}</button>
+        </section></div>;
+    }
     function SettingsContent() {
         const c=child,allTasks=[...data.dailyTasks].sort((a,b)=>compareDailyTaskDefinitions(a,b,data.dailyTaskSortMode)),tasks=allTasks.filter(task=>task.habitStatus!=="graduated"),graduatedTasks=buildGraduatedHabitMetrics({childId:cid,todayKey,definitions:data.dailyTasks,records:data.dailyTaskRecords}),taskSettings=taskSettingsForChild(data.dailyTaskSettings,cid);
         const updateTask=(id:string,patch:Partial<DailyTaskDefinition>)=>editSettings(current=>({...current,dailyTasks:current.dailyTasks.map(task=>task.id===id?{...task,...patch}:task)}));
@@ -1125,8 +1280,8 @@ export default function App({account}:{account:SignedInAccount}) {
         const setTemplateType=(id:string,type:QuickTemplateType)=>editSettings(current=>({...current,templates:changeTemplateType(current.templates,id,type)}));
         const addTemplate=(type:QuickTemplateType)=>editSettings(current=>{const templates=normalizeTemplateSortOrders(current.templates),sortOrder=orderedTemplatesByType(templates,type).length,title=type==="star"?"新加星指標":type==="deduct"?"新扣星指標":"新特殊獎勵";return{...current,templates:[...templates,{id:crypto.randomUUID(),title,amount:1,type,sortOrder}]}});
         const renderTemplateGroup=(type:QuickTemplateType,title:string,icon:string)=>{const items=quickTemplatesByType[type],typeName=type==="star"?"加星指標":type==="deduct"?"扣星指標":"特殊獎勵";return <section className={`template-type-group template-type-${type}`} key={type}><header><div><h3><span aria-hidden="true">{icon}</span> {title} <small>{items.length}</small></h3><p>{type==="star"?"正向行為與鼓勵項目":type==="deduct"?"需要提醒與修正的行為":"可快速發放的非星星獎勵"}</p></div></header>{items.length?<div className="template-card-list">{items.map((template,index)=><article className={`template-settings-card template-${template.type}`} key={template.id}><h3><span aria-hidden="true">{icon}</span> {typeName} {String(index+1).padStart(2,"0")}</h3><div className="template-card-fields"><label className="template-field">類型<select value={template.type} onChange={event=>setTemplateType(template.id,event.target.value as QuickTemplateType)}><option value="star">加星</option><option value="deduct">扣星</option><option value="special">特殊獎勵</option></select></label><label className="template-field">指標／獎勵內容<input value={template.title} onChange={event=>editSettings(current=>({...current,templates:current.templates.map(item=>item.id===template.id?{...item,title:event.target.value}:item)}))}/></label><label className="template-field">數量<EditableIntegerInput value={template.amount} onChange={amount=>editSettings(current=>({...current,templates:current.templates.map(item=>item.id===template.id?{...item,amount}:item)}))} fieldKey={`template-amount-${template.id}`} resetSignal={integerResetSignal} onValidityChange={setIntegerValidity}/></label><div className="template-card-actions"><div className="template-order-actions"><button type="button" disabled={index===0} aria-label={`上移${template.title}`} onClick={()=>moveTemplate(template.id,-1)}>↑ 上移</button><button type="button" disabled={index===items.length-1} aria-label={`下移${template.title}`} onClick={()=>moveTemplate(template.id,1)}>↓ 下移</button></div><button type="button" className="template-delete" aria-label={`刪除${typeName} ${String(index+1).padStart(2,"0")}`} onClick={()=>editSettings(current=>({...current,templates:normalizeTemplateSortOrders(current.templates.filter(item=>item.id!==template.id))}))}>刪除此項 🗑</button></div></div></article>)}</div>:<p className="template-group-empty">尚未設定{typeName}。</p>}<button type="button" className={`add-line template-add-${type}`} onClick={()=>addTemplate(type)}>＋ 新增{typeName}</button></section>};
-        return <div className="settings-grid"><section className="settings-card"><h2>🧒🏻 孩子資料</h2><label>姓名<input value={c.name} onChange={e=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,name:e.target.value}:item)}))}/></label><label>性別<select value={c.gender} onChange={e=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,gender:e.target.value as Child["gender"],avatar:e.target.value}:item)}))}><option value="boy">男生</option><option value="girl">女生</option></select></label><div className="avatar-options"><button onClick={()=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,avatar:"boy"}:item)}))}>👦🏻 男生頭像</button><button onClick={()=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,avatar:"girl"}:item)}))}>👧🏻 女生頭像</button><label className="upload" htmlFor={`avatar-upload-${cid}`}>{c.avatar!=="boy"&&c.avatar!=="girl"?<img className="upload-preview" src={c.avatar} alt="目前的大頭照"/>:"📷"} 上傳大頭照</label><input id={`avatar-upload-${cid}`} className="file-input" type="file" accept="image/*" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)startCrop(file,"avatar",cid)}}/></div><button className="add-line" onClick={()=>{const n={id:crypto.randomUUID(),name:`孩子 ${data.children.length+1}`,gender:"boy" as const,avatar:"boy",stars:0};editSettings(current=>({...current,children:[...current.children,n],dailyTaskSettings:{...current.dailyTaskSettings,[n.id]:{...DEFAULT_DAILY_TASK_SETTINGS}}}));setCid(n.id)}}>＋ 新增孩子</button><button className="delete-child" disabled={data.children.length===1} onClick={()=>{if(!confirm("確定刪除這位孩子？過去任務與星星紀錄會保留。"))return;const deletedId=cid,rest=data.children.filter(item=>item.id!==deletedId);setCid(rest[0].id);editSettings(current=>{const settings={...current.dailyTaskSettings};delete settings[deletedId];return{...current,children:current.children.filter(item=>item.id!==deletedId),dailyTasks:current.dailyTasks.map(task=>{const applicableChildIds=task.applicableChildIds.filter(id=>id!==deletedId);return{...task,applicableChildIds,enabled:applicableChildIds.length?task.enabled:false}}),dailyTaskSettings:settings}})}}>刪除這位孩子</button></section><ParentSecuritySettings passwordSet={passwordSet} security={securityInfo} onMessage={say} onPayload={(payload,newPassword)=>{applyServerPayload(payload);if(newPassword)setPassword(newPassword)}}/>
-        <section className="settings-card wide daily-goal-settings daily-goal-settings-card"><h3>🔥 {c.name} 的每日達標條件</h3><div className="daily-goal-grid"><label>達標方式<select value={taskSettings.goalMode} onChange={e=>updateTaskSettings({goalMode:e.target.value as DailyTaskSettings["goalMode"]})}><option value="all">完成全部任務</option><option value="percentage">當日完成率達到指定百分比</option><option value="count">至少完成指定數量任務</option></select></label>{taskSettings.goalMode!=="all"&&<label>{taskSettings.goalMode==="percentage"?"指定完成率":"至少完成數量"}<EditableIntegerInput key={`daily-goal-${cid}-${taskSettings.goalMode}-${integerResetSignal}`} value={taskSettings.goalValue} min={1} max={taskSettings.goalMode==="percentage"?100:undefined} onChange={goalValue=>updateTaskSettings({goalValue})} fieldKey={`daily-goal-${cid}`} onValidityChange={setIntegerValidity} unit={taskSettings.goalMode==="percentage"?"%":"項"}/></label>}<label>任務完成方式<select value={taskSettings.completionMode} onChange={e=>updateTaskSettings({completionMode:e.target.value as DailyTaskSettings["completionMode"]})}><option value="instant">孩子完成後立即生效</option><option value="approval">孩子送出，家長確認後才加星</option></select></label></div><p>{goalDescription} 今日尚未結束前，未完成不會先中斷連續天數。</p></section>
+        return <div className="settings-grid">{settingsTab==="children"&&<section className="settings-card"><h2>🧒🏻 孩子資料</h2><label>姓名<input value={c.name} onChange={e=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,name:e.target.value}:item)}))}/></label><label>性別<select value={c.gender} onChange={e=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,gender:e.target.value as Child["gender"],avatar:e.target.value}:item)}))}><option value="boy">男生</option><option value="girl">女生</option></select></label><div className="avatar-options"><button onClick={()=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,avatar:"boy"}:item)}))}>👦🏻 男生頭像</button><button onClick={()=>editSettings(current=>({...current,children:current.children.map(item=>item.id===cid?{...item,avatar:"girl"}:item)}))}>👧🏻 女生頭像</button><label className="upload" htmlFor={`avatar-upload-${cid}`}>{c.avatar!=="boy"&&c.avatar!=="girl"?<img className="upload-preview" src={c.avatar} alt="目前的大頭照"/>:"📷"} 上傳大頭照</label><input id={`avatar-upload-${cid}`} className="file-input" type="file" accept="image/*" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)startCrop(file,"avatar",cid)}}/></div><button className="add-line" onClick={()=>{const n={id:crypto.randomUUID(),name:`孩子 ${data.children.length+1}`,gender:"boy" as const,avatar:"boy",stars:0};editSettings(current=>({...current,children:[...current.children,n],dailyTaskSettings:{...current.dailyTaskSettings,[n.id]:{...DEFAULT_DAILY_TASK_SETTINGS}}}));setCid(n.id)}}>＋ 新增孩子</button><button className="delete-child" disabled={data.children.length===1} onClick={()=>{if(!confirm("確定刪除這位孩子？過去任務與星星紀錄會保留。"))return;const deletedId=cid,rest=data.children.filter(item=>item.id!==deletedId);setCid(rest[0].id);editSettings(current=>{const settings={...current.dailyTaskSettings};delete settings[deletedId];return{...current,children:current.children.filter(item=>item.id!==deletedId),dailyTasks:current.dailyTasks.map(task=>{const applicableChildIds=task.applicableChildIds.filter(id=>id!==deletedId);return{...task,applicableChildIds,enabled:applicableChildIds.length?task.enabled:false}}),dailyTaskSettings:settings}})}}>刪除這位孩子</button></section>}{settingsTab==="security"&&<ParentSecuritySettings passwordSet={passwordSet} security={securityInfo} onMessage={say} onPayload={(payload,newPassword)=>{applyServerPayload(payload);if(newPassword)setPassword(newPassword)}}/>}
+        {settingsTab==="dailyTasks"&&<><section className="settings-card wide daily-goal-settings daily-goal-settings-card"><h3>🔥 {c.name} 的每日達標條件</h3><div className="daily-goal-grid"><label>達標方式<select value={taskSettings.goalMode} onChange={e=>updateTaskSettings({goalMode:e.target.value as DailyTaskSettings["goalMode"]})}><option value="all">完成全部任務</option><option value="percentage">當日完成率達到指定百分比</option><option value="count">至少完成指定數量任務</option></select></label>{taskSettings.goalMode!=="all"&&<label>{taskSettings.goalMode==="percentage"?"指定完成率":"至少完成數量"}<EditableIntegerInput key={`daily-goal-${cid}-${taskSettings.goalMode}-${integerResetSignal}`} value={taskSettings.goalValue} min={1} max={taskSettings.goalMode==="percentage"?100:undefined} onChange={goalValue=>updateTaskSettings({goalValue})} fieldKey={`daily-goal-${cid}`} onValidityChange={setIntegerValidity} unit={taskSettings.goalMode==="percentage"?"%":"項"}/></label>}<label>任務完成方式<select value={taskSettings.completionMode} onChange={e=>updateTaskSettings({completionMode:e.target.value as DailyTaskSettings["completionMode"]})}><option value="instant">孩子完成後立即生效</option><option value="approval">孩子送出，家長確認後才加星</option></select></label></div><p>{goalDescription} 今日尚未結束前，未完成不會先中斷連續天數。</p></section>
         <section className="settings-card wide daily-task-settings">
             <div className="daily-task-settings-head"><div><h2>📋 每日任務設定</h2><p>建立一次任務，再選擇適用的孩子。每位孩子的完成狀態與星星獎勵會分開計算。</p></div><label className="daily-task-sort">排序<select value={data.dailyTaskSortMode} onChange={event=>setTaskSortMode(event.target.value as DailyTaskSortMode)}><option value="flow">依一天流程</option><option value="custom">自訂排序</option></select></label></div>
             {tasks.length?<div className="daily-task-settings-list">{tasks.map((task,index)=>{
@@ -1149,9 +1304,9 @@ export default function App({account}:{account:SignedInAccount}) {
             {graduatedTasks.length>0&&<section className="settings-graduated-habits"><header><div><h3>🎓 已養成習慣</h3><p>不再每日排定與發放星星；重新啟用後會從今天開始重新累積。</p></div><span>{graduatedTasks.length}</span></header>{graduatedTasks.map(habit=><article key={habit.definitionId}><span>{habit.icon}</span><div><strong>{habit.title}</strong><small>{habit.graduatedAt?`${habit.graduatedAt.slice(0,10).replaceAll("-","/")} 畢業`:"已畢業"}・歷史完成 {habit.totalCompleted} 次</small></div><button type="button" disabled={Boolean(taskBusy)} onClick={()=>void runHabitAction(habit.definitionId,"reactivate")}>重新啟用</button></article>)}</section>}
             <div className="daily-task-add-actions"><button className="add-line" onClick={addTask}>＋ 自訂每日任務</button><button className="official-library-open" onClick={()=>setOfficialLibraryOpen(true)}>📚 從官方任務庫加入</button></div>
             {officialLibraryOpen&&<OfficialTaskLibrary familyChildren={data.children} currentChildId={cid} existingTasks={data.dailyTasks} favoriteIds={data.favoriteOfficialTaskIds} onFavoriteIdsChange={favoriteOfficialTaskIds=>editSettings(current=>({...current,favoriteOfficialTaskIds}))} onAdd={addOfficialTasks} onClose={()=>setOfficialLibraryOpen(false)}/>}
-        </section>
-        <section className="settings-card wide quick-indicator-settings"><h2>✨ 常用快速指標</h2><p className="quick-indicator-help">加星與扣星分開排列；首頁會依這裡的順序顯示。</p><div className="template-type-groups">{renderTemplateGroup("star","加星指標","⭐")}{renderTemplateGroup("deduct","扣星指標","➖")}{renderTemplateGroup("special","特殊獎勵","🎁")}</div></section>
-        <section className="settings-card wide reward-settings"><h2>🎁 星星寶庫</h2><p className="reward-settings-help">可選擇內建圖示，或上傳圖片並保存到「我的圖片」重複使用。</p><div className="reward-settings-list">{data.rewards.map((reward,index)=>{const number=String(index+1).padStart(2,"0"),titleId=`reward-setting-${reward.id}`;return <article className="reward-settings-card" key={reward.id} aria-labelledby={titleId}><h3 id={titleId}>🎁 獎品 {number}</h3><div className="reward-settings-fields"><div className="reward-media-field"><span className="reward-control-label">圖示／圖片</span>{renderRewardIconPicker(reward)}</div><label>獎品名稱<input value={reward.name} onChange={event=>editSettings(current=>({...current,rewards:current.rewards.map(item=>item.id===reward.id?{...item,name:event.target.value}:item)}))}/></label><label>需要星星<EditableIntegerInput value={reward.cost} onChange={cost=>editSettings(current=>({...current,rewards:current.rewards.map(item=>item.id===reward.id?{...item,cost}:item)}))} fieldKey={`reward-cost-${reward.id}`} resetSignal={integerResetSignal} onValidityChange={setIntegerValidity} unit="顆"/></label><div className="reward-settings-actions"><button type="button" className="reward-settings-delete" aria-label={`刪除獎品 ${number}`} onClick={()=>confirm(`確定刪除「${reward.name}」？`)&&editSettings(current=>({...current,rewards:current.rewards.filter(item=>item.id!==reward.id)}))}>刪除此項 🗑</button></div></div></article>})}</div><button className="add-line" onClick={()=>editSettings(current=>({...current,rewards:[...current.rewards,{id:crypto.randomUUID(),icon:"🎁",name:"新獎品",cost:10,stock:0}]}))}>＋ 新增獎品</button></section></div>;
+        </section></>}
+        {settingsTab==="quickActions"&&<section className="settings-card wide quick-indicator-settings"><h2>✨ 常用快速指標</h2><p className="quick-indicator-help">加星與扣星分開排列；首頁會依這裡的順序顯示。</p><div className="template-type-groups">{renderTemplateGroup("star","加星指標","⭐")}{renderTemplateGroup("deduct","扣星指標","➖")}{renderTemplateGroup("special","特殊獎勵","🎁")}</div></section>}
+        {settingsTab==="rewards"&&<section className="settings-card wide reward-settings"><h2>🎁 星星寶庫</h2><p className="reward-settings-help">可選擇內建圖示，或上傳圖片並保存到「我的圖片」重複使用。</p><div className="reward-settings-list">{data.rewards.map((reward,index)=>{const number=String(index+1).padStart(2,"0"),titleId=`reward-setting-${reward.id}`;return <article className="reward-settings-card" key={reward.id} aria-labelledby={titleId}><h3 id={titleId}>🎁 獎品 {number}</h3><div className="reward-settings-fields"><div className="reward-media-field"><span className="reward-control-label">圖示／圖片</span>{renderRewardIconPicker(reward)}</div><label>獎品名稱<input value={reward.name} onChange={event=>editSettings(current=>({...current,rewards:current.rewards.map(item=>item.id===reward.id?{...item,name:event.target.value}:item)}))}/></label><label>需要星星<EditableIntegerInput value={reward.cost} onChange={cost=>editSettings(current=>({...current,rewards:current.rewards.map(item=>item.id===reward.id?{...item,cost}:item)}))} fieldKey={`reward-cost-${reward.id}`} resetSignal={integerResetSignal} onValidityChange={setIntegerValidity} unit="顆"/></label><div className="reward-settings-actions"><button type="button" className="reward-settings-delete" aria-label={`刪除獎品 ${number}`} onClick={()=>confirm(`確定刪除「${reward.name}」？`)&&editSettings(current=>({...current,rewards:current.rewards.filter(item=>item.id!==reward.id)}))}>刪除此項 🗑</button></div></div></article>})}</div><button className="add-line" onClick={()=>editSettings(current=>({...current,rewards:[...current.rewards,{id:crypto.randomUUID(),icon:"🎁",name:"新獎品",cost:10,stock:0}]}))}>＋ 新增獎品</button></section>}</div>;
     }
     function Settings() {
         const counts:Partial<Record<SettingsTabKey,number>>={children:data.children.length,dailyTasks:data.dailyTasks.length,quickActions:data.templates.length,rewards:data.rewards.length};

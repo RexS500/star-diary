@@ -39,20 +39,20 @@ export function LoginScreen({ errorCode = "", familyDeleted = false }: { errorCo
       <img src="/star-diary-logo.jpg" alt="" width={112} height={112}/>
       <p className="eyebrow">FAMILY STAR JOURNAL</p>
       <h1 id="account-login-title">星星日記</h1>
-      <p>使用 Google 帳號安全保存家庭的任務、星星與獎勵紀錄。</p>
+      <p>完成每日任務，累積星星，換取全家約定的獎勵。</p>
       {familyDeleted && <p className="account-login-success" role="status">家庭已永久刪除。這個 Google 帳號現在可以加入其他家庭。</p>}
       {error && <p className="account-login-error" role="alert">{error}</p>}
       <div className="login-choice-grid">
         <section className="login-choice login-choice-new">
           <span aria-hidden="true">✨</span>
           <h2>第一次使用星星日記？</h2>
-          <p>使用 Google 帳號建立新的家庭，建立者會成為 Owner，之後可以邀請其他家長與孩子。</p>
+          <p>用 Google 建立家庭，再邀請家長和孩子。</p>
           <button type="button" className="google-login-button" disabled={Boolean(busy)} onClick={() => googleLogin("create_family")}><b aria-hidden="true">G</b>{busy === "create_family" ? "正在前往 Google…" : "建立新的星星日記家庭"}</button>
         </section>
         <section className="login-choice">
           <span aria-hidden="true">👨‍👩‍👧‍👦</span>
           <h2>已經是家庭成員？</h2>
-          <p>使用原本加入家庭的 Google 帳號登入。若帳號尚未加入家庭，系統不會自動建立空白家庭。</p>
+          <p>使用加入家庭時的 Google 帳號登入。</p>
           <button type="button" className="google-login-button secondary-google" disabled={Boolean(busy)} onClick={() => googleLogin("sign_in")}><b aria-hidden="true">G</b>{busy === "sign_in" ? "正在前往 Google…" : "登入既有家庭"}</button>
         </section>
       </div>

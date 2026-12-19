@@ -78,7 +78,7 @@ export function ContactForm() {
     }
   }
 
-  return <section className="legal-contact-form" aria-labelledby="legal-contact-form-title">
+  return <section id="form" className="legal-contact-form" aria-labelledby="legal-contact-form-title">
     <header>
       <p className="legal-kicker">SUPPORT REQUEST</p>
       <h2 id="legal-contact-form-title">站內客服表單</h2>

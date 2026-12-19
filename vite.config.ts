@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import packageInfo from "./package.json";
 import hostingConfig from "./.openai/hosting.json";
 import { sites } from "./build/sites-vite-plugin";
 
@@ -34,8 +35,8 @@ const gitValue = (args: string[], fallback: string) => {
 };
 const commitCount = Number(gitValue(["rev-list", "--count", "HEAD"], String(fileCommitCount())));
 const commitSha = gitValue(["rev-parse", "--short=12", "HEAD"], fileCommitSha().slice(0,12));
-const appVersion = process.env.STAR_DIARY_VERSION || `1.0.${Math.max(0, commitCount)}`;
-const appBuildId = process.env.STAR_DIARY_BUILD_ID || `${appVersion}-${commitSha}`;
+const appVersion = process.env.STAR_DIARY_VERSION || packageInfo.version;
+const appBuildId = process.env.STAR_DIARY_BUILD_ID || `${appVersion}-${commitCount}-${commitSha}`;
 
 // macOS Seatbelt blocks FSEvents, so Codex previews need polling for HMR.
 const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";

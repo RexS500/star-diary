@@ -1,3 +1,4 @@
+import { approveSelection, editEntry, OperationError, redeemReward, type Selection } from "../../journal-operations";
 import { RedemptionError, confirmStoredRedemption } from "../../redemption-service";
 import { env } from "cloudflare:workers";
 import {
@@ -71,8 +72,12 @@ const initial = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type JsonRecord = Record<string, any>;
 type StoredState = JsonRecord & {
-    children: JsonRecord[];
+    children: (JsonRecord & {id:string})[];
     entries: JsonRecord[];
+    rewards: JsonRecord[];
+    specialRewards: JsonRecord[];
+    redemptions: JsonRecord[];
+    preparedDateV1?: string;
     dailyTasks: DailyTaskDefinition[];
     dailyTaskRecords: DailyTaskRecord[];
     dailyTaskSettings: DailyTaskSettingsMap;
@@ -257,11 +262,22 @@ function normalizeState(value: unknown): StoredState {
 }
 
 function materializeDailyTaskRecords(state: StoredState, throughDate = taipeiDateKey()) {
-    const existing = new Set(state.dailyTaskRecords.map(record => `${record.definitionId}|${record.childId}|${record.date}`)), goals = new Map<string, { goalMode: DailyTaskSettings["goalMode"]; goalValue: number }>(), nowIso = new Date().toISOString(), additions: DailyTaskRecord[] = [];
-    for (const record of state.dailyTaskRecords) if (record.goalModeSnapshot && Number.isFinite(record.goalValueSnapshot)) goals.set(`${record.childId}|${record.date}`, { goalMode: record.goalModeSnapshot, goalValue: Number(record.goalValueSnapshot) });
+    const previous = state.preparedDateV1;
+    const from = previous && isCalendarDateKey(previous) && previous <= throughDate ? addCalendarDays(previous, 1) : "";
+    const existing = new Set<string>(), goals = new Map<string, { goalMode: DailyTaskSettings["goalMode"]; goalValue: number }>(), nowIso = new Date().toISOString(), additions: DailyTaskRecord[] = [];
+    for (const record of state.dailyTaskRecords) {
+        if (record.date < from) continue;
+        existing.add(`${record.definitionId}|${record.childId}|${record.date}`);
+        if (record.goalModeSnapshot && Number.isFinite(record.goalValueSnapshot)) goals.set(`${record.childId}|${record.date}`, {goalMode:record.goalModeSnapshot,goalValue:Number(record.goalValueSnapshot)});
+    }
+    const calendars = new Map<string, string[]>();
     for (const task of state.dailyTasks) {
         if (!task.enabled || task.scheduleStart > throughDate) continue;
-        for (const childId of task.applicableChildIds) for (const date of calendarDateRange(task.scheduleStart, throughDate)) {
+        const start = from > task.scheduleStart ? from : task.scheduleStart;
+        if (start > throughDate) continue;
+        const dates = calendars.get(start) ?? calendarDateRange(start, throughDate);
+        calendars.set(start, dates);
+        for (const childId of task.applicableChildIds) for (const date of dates) {
             const key = `${task.id}|${childId}|${date}`;
             if (existing.has(key) || !isTaskScheduled(task, date)) continue;
             existing.add(key);
@@ -271,6 +287,7 @@ function materializeDailyTaskRecords(state: StoredState, throughDate = taipeiDat
         }
     }
     if (additions.length) state.dailyTaskRecords = [...additions, ...state.dailyTaskRecords];
+    state.preparedDateV1 = throughDate;
     return state;
 }
 
@@ -317,7 +334,10 @@ async function setup(familyId: string): Promise<{ state: StoredState; revision: 
             row = await env.DB.prepare("SELECT data, updated_at FROM family_state WHERE family_id = ?").bind(familyId).first<StateRow>();
             if (!row) continue;
         }
-        const state = materializeDailyTaskRecords(normalizeState(JSON.parse(row.data))), serialized = JSON.stringify(state);
+        const raw = JSON.parse(row.data), today = taipeiDateKey();
+        // A current snapshot was normalized by the server. Ordinary reads need no repair write.
+        if (raw?.preparedDateV1 === today) return {state:raw as StoredState, revision:Number(row.updated_at)};
+        const state = materializeDailyTaskRecords(raw?.preparedDateV1 ? raw as StoredState : normalizeState(raw), today), serialized = JSON.stringify(state);
         if (serialized === row.data) return { state, revision: Number(row.updated_at) };
         const revision = Math.max(Date.now(), Number(row.updated_at) + 1), result = await env.DB.prepare("UPDATE family_state SET data=?,updated_at=? WHERE family_id=? AND updated_at=?").bind(serialized, revision, familyId, row.updated_at).run();
         if (Number(result.meta.changes || 0) === 1) return { state, revision };
@@ -325,8 +345,16 @@ async function setup(familyId: string): Promise<{ state: StoredState; revision: 
     throw new ApiError("資料正在被其他裝置更新，請稍後再試", 409);
 }
 
-async function writeState(state: StoredState, previousRevision: number, familyId: string) {
-    const normalized = materializeDailyTaskRecords(normalizeState(state)), revision = Math.max(Date.now(), previousRevision + 1);
+async function writeState(state: StoredState, previousRevision: number, familyId: string, trusted = false) {
+    const today = taipeiDateKey();
+    let normalized: StoredState;
+    if (trusted && state.preparedDateV1 === today) {
+        state.children = reconcileChildStarBalances(state.children, state.entries, state.redemptions);
+        normalized = state;
+    } else {
+        normalized = materializeDailyTaskRecords(normalizeState(state), today);
+    }
+    const revision = Math.max(Date.now(), previousRevision + 1);
     const result = await env.DB.prepare("UPDATE family_state SET data=?,updated_at=? WHERE family_id=? AND updated_at=?").bind(JSON.stringify(normalized), revision, familyId, previousRevision).run();
     if (Number(result.meta.changes || 0) !== 1) throw new ApiError("資料已被其他裝置更新，請重新整理後再操作", 409);
     return { state: normalized, revision };
@@ -360,11 +388,11 @@ async function cleanupUnreferencedFamilyMedia(before: StoredState, after: Stored
     }
 }
 
-async function mutateState(familyId: string, mutator: (state: StoredState) => Promise<boolean | void> | boolean | void) {
+async function mutateState(familyId: string, mutator: (state: StoredState, revision: number) => Promise<boolean | void> | boolean | void) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-        const current = await setup(familyId), changed = await mutator(current.state);
+        const current = await setup(familyId), changed = await mutator(current.state, current.revision);
         if (changed === false) return setup(familyId);
-        try { return await writeState(current.state, current.revision, familyId); }
+        try { return await writeState(current.state, current.revision, familyId, true); }
         catch (error) { if (!(error instanceof ApiError) || error.status !== 409 || attempt === 2) throw error; }
     }
     throw new ApiError("資料正在被其他裝置更新，請稍後再試", 409);
@@ -380,6 +408,7 @@ async function requireOriginalParentPassword(state: StoredState, password = "") 
 
 function safePayload(state: StoredState, revision: number, extra: JsonRecord = {}) {
     const safe: JsonRecord = { ...state };
+    delete safe.preparedDateV1;
     delete safe.passwordHash;
     delete safe.securityAnswerHash;
     delete safe.securityFailedAttempts;
@@ -536,13 +565,22 @@ async function recordDailyTaskCompletionEvents(state: StoredState, recordId: str
     });
 }
 
-export async function GET() {
+export async function GET(req?: Request) {
     try {
         const family = await requireFamilyMembership("read");
         const { familyId } = family;
         const permissions = await getMemberChildPermissions(family);
+        const scope = await sha256Hex(JSON.stringify([familyId, family.user.id, family.role, family.boundChildId, family.childAccountMode, permissions, taipeiDateKey()]));
+        const tag = req?.headers.get("If-None-Match");
+        if (tag) {
+            const row = await env.DB.prepare("SELECT updated_at FROM family_state WHERE family_id = ?").bind(familyId).first<{updated_at:number}>();
+            if (row && tag === `"${row.updated_at}-${scope}"`) {
+                return new Response(null,{status:304,headers:{"Cache-Control":"no-store","ETag":tag}});
+            }
+        }
         const { state, revision } = await setup(familyId);
-        return Response.json(accessPayload(state, revision, family, permissions), { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
+        const headers = { "Cache-Control":"no-store, no-cache, must-revalidate", "ETag":`"${revision}-${scope}"` };
+        return Response.json(accessPayload(state, revision, family, permissions), { headers });
     } catch (error) {
         if (error instanceof FamilyAccessError) return familyAccessErrorResponse(error);
         return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: error instanceof ApiError ? error.status : 500, headers: { "Cache-Control": "no-store" } });
@@ -577,6 +615,8 @@ export async function POST(req: Request) {
             childId?: string;
             operation?: string;
             expectedRevision?: number;
+            patchFrom?: number;
+            items?: Selection[];
         };
 
         const childAccountActions = new Set(["child_redemption", "cancel_redemption", "child_daily_task_complete"]);
@@ -675,11 +715,57 @@ export async function POST(req: Request) {
             return Response.json(accessPayload(result.state, result.revision, family, permissions));
         }
 
+        if (["add_entry","remove_entry","approve_pending","redeem_now"].includes(body.action)) {
+            requireFamilyManager(family);
+            let patchBase: number | undefined;
+            const entryIds = new Set<string>(), redemptionIds = new Set<string>(), taskIds = new Set<string>();
+            const reportChanges = (state:StoredState) => ({
+                entries:state.entries.filter(row=>entryIds.has(row.id)),
+                redemptions:state.redemptions.filter(row=>redemptionIds.has(row.id)),
+                dailyTaskRecords:taskIds.size?state.dailyTaskRecords.filter(row=>taskIds.has(row.id)):[]
+            });
+            const result = await mutateState(familyId, async (state,beforeRevision) => {
+                await requireParent(state, body.password || "");
+                if (body.action === "approve_pending" || body.action === "remove_entry") {
+                    if (body.expectedRevision !== beforeRevision) throw new ApiError("其他裝置已更新，請重新核對選取內容",409);
+                }
+                patchBase=beforeRevision;
+                entryIds.clear(); redemptionIds.clear(); taskIds.clear();
+                const now = new Date().toISOString();
+                if (body.action === "approve_pending") {
+                    const items = body.items ?? [];
+                    const changed = approveSelection(state, items, record=>{
+                        completeDailyTask(state,record,"parent");
+                        if(record.rewardEntryId) entryIds.add(record.rewardEntryId);
+                    }, now);
+                    for(const item of items) (item.kind==="task"?taskIds:item.kind==="entry"?entryIds:redemptionIds).add(item.id);
+                    return changed;
+                }
+                if (!body.record) throw new ApiError("缺少紀錄內容");
+                if (typeof body.record.id==="string" && body.action!=="remove_entry") (body.action==="redeem_now"?redemptionIds:entryIds).add(body.record.id);
+                if (body.action === "redeem_now") return redeemReward(state,body.record,true,now);
+                return editEntry(state,body.record,body.action==="remove_entry",now);
+            });
+            const changes=reportChanges(result.state);
+            await recordFamilyStateDiff({before:{},after:changes,familyId,userId:family.user.id});
+            // Never patch across another writer or a stale retry. Older clients still get a full snapshot.
+            if (typeof body.patchFrom==="number" && body.patchFrom===patchBase && result.revision>body.patchFrom) {
+                return Response.json({
+                    ok:true, revision:result.revision,
+                    access:{role:family.role,boundChildId:family.boundChildId,childAccountMode:family.childAccountMode,permissions},
+                    patch:{from:patchBase,...changes,specialRewards:result.state.specialRewards,
+                        ...(body.action==="remove_entry"?{removedEntryId:body.record?.id}:{})}
+                },{headers:{"Cache-Control":"no-store"}});
+            }
+            return Response.json(accessPayload(result.state,result.revision,family,permissions));
+        }
+
         if (body.action === "child_entry") {
             requireFamilyManager(family);
             const submitted = body.record;
             if (!submitted || submitted.status !== "pending" || submitted.sourceType || submitted.sourceId || submitted.revokedAt || submitted.occurredAt) throw new ApiError("不正確的孩子紀錄", 400);
             const type = submitted.type === "deduct" || submitted.type === "special" ? submitted.type : submitted.type === "star" ? "star" : null;
+            if (!Number.isSafeInteger(submitted.amount) || Number(submitted.amount) <= 0) throw new ApiError("數量必須是正整數",400);
             if (!type || typeof submitted.childId !== "string" || typeof submitted.title !== "string" || !submitted.title.trim()) throw new ApiError("紀錄內容不完整", 400);
             const nowIso = new Date().toISOString(), record = { id: typeof submitted.id === "string" && submitted.id ? submitted.id : crypto.randomUUID(), childId: submitted.childId, title: submitted.title.trim(), amount: positiveInt(submitted.amount), type, date: new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }), occurredAt: nowIso, createdAt: nowIso, status: "pending" };
             const result = await mutateState(familyId, state => {
@@ -695,11 +781,7 @@ export async function POST(req: Request) {
             if (!record || record.status !== "pending") throw new ApiError("不正確的兌換申請", 400);
             if (typeof record.childId !== "string") throw new ApiError("兌換申請缺少孩子資料", 400);
             await assertChildPermission(family, record.childId, "operate");
-            const result = await mutateState(familyId, state => {
-                if (!state.children.some(child => child.id === record.childId)) throw new ApiError("找不到孩子資料", 404);
-                if (state.redemptions.some((item: JsonRecord) => item.id === record.id)) return false;
-                state.redemptions = [record, ...state.redemptions];
-            });
+            const result = await mutateState(familyId, state => redeemReward(state,record,false,new Date().toISOString()));
             return Response.json(accessPayload(result.state, result.revision, family, permissions));
         }
 
@@ -849,6 +931,7 @@ export async function POST(req: Request) {
                 task.enabled = true;
                 task.resumedAt = nowIso;
                 task.scheduleStart = today;
+                state.preparedDateV1 = addCalendarDays(today, -1);
                 delete task.graduatedAt;
                 delete task.graduatedBy;
                 history.push({ status: "active", at: nowIso, by: family.user.id });
@@ -960,6 +1043,7 @@ export async function POST(req: Request) {
         const next = normalizeState({
             ...current.state,
             ...body.state,
+            preparedDateV1: addCalendarDays(taipeiDateKey(), -1),
             passwordHash: current.state.passwordHash,
             securityQuestionType: current.state.securityQuestionType,
             securityQuestionText: current.state.securityQuestionText,
@@ -983,7 +1067,7 @@ export async function POST(req: Request) {
         return Response.json(accessPayload(saved.state, saved.revision, family, permissions));
     } catch (error) {
         if (error instanceof FamilyAccessError) return familyAccessErrorResponse(error);
-        if (error instanceof RedemptionError) return Response.json({error: error.message}, {status: error.status, headers: {"Cache-Control":"no-store"}});
+        if (error instanceof OperationError || error instanceof RedemptionError) return Response.json({error: error.message}, {status: error.status, headers: {"Cache-Control":"no-store"}});
         if (!(error instanceof ApiError) || error.status >= 500) {
             await recordOperationalError({
                 category: "state_api_error",

@@ -156,13 +156,13 @@ export function getWeeklyStarAnalytics(entries: AnalyticsEntryLike[], childId: s
     let recordCount = 0;
     for (const entry of entries) {
         if (entry.childId !== childId) continue;
+        const date = entryAnalyticsDateKey(entry);
+        const daily = dailyMaps.get(date);
+        if (!daily) continue;
         const balanceLine = starEntryBalanceLine(entry);
         if (!balanceLine.included) continue;
         const category = normalizeRecordCategory(entry);
         if (!category) continue;
-        const date = entryAnalyticsDateKey(entry);
-        const daily = dailyMaps.get(date);
-        if (!daily) continue;
         const amount = Math.abs(balanceLine.delta);
         if (!amount) continue;
         const target = daily[category.type];
@@ -203,7 +203,7 @@ export function getWeeklyStarAnalytics(entries: AnalyticsEntryLike[], childId: s
     return { period, days, starTotal, deductTotal, net: starTotal - deductTotal, starItems, deductItems, recordCount };
 }
 
-function redemptionTimestamp(redemption: AnalyticsRedemptionLike) {
+export function redemptionTimestamp(redemption: AnalyticsRedemptionLike) {
     for (const value of [redemption.completedAt, redemption.createdAt, redemption.updatedAt, redemption.date]) {
         const timestamp = analyticsTimestamp(value);
         if (Number.isFinite(timestamp)) return timestamp;

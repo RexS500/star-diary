@@ -155,8 +155,8 @@ export function earliestAnalyticsDate(
             return "";
         }),
         ...taskRecords.filter(item => item.childId === childId).map(item => item.date),
-    ].filter(Boolean).sort();
-    return dates[0] || fallback;
+    ].filter(Boolean);
+    return dates.reduce((earliest,key)=>key<earliest?key:earliest,dates[0]||fallback);
 }
 
 export function resolveAnalyticsDateRange(options: {
@@ -284,7 +284,7 @@ export function buildAnalyticsReport(input: {
     exportedAt?: string;
 }): AnalyticsReport {
     const period = analyticsPeriod(input.range);
-    const starAnalysis = getWeeklyStarAnalytics(input.entries, input.childId, period, input.todayKey);
+
     const entries = input.entries
         .filter(item => item.childId === input.childId && isEffectiveStarRecord(item))
         .filter(item => {
@@ -292,6 +292,7 @@ export function buildAnalyticsReport(input: {
             return date >= input.range.start && date <= input.range.end;
         })
         .sort((left, right) => entryAnalyticsTimestamp(left) - entryAnalyticsTimestamp(right));
+    const starAnalysis = getWeeklyStarAnalytics(entries, input.childId, period, input.todayKey);
     const starDetails: StarDetailRow[] = entries
         .filter(item => item.type === "star" || item.type === "deduct" || item.type === "special")
         .map(item => {
