@@ -56,20 +56,33 @@ function fulfill(state: Family, item: Item, now: string, balances: Map<string, n
 // Build a fresh, allowlisted snapshot. In particular the phone cannot supply a cheaper total.
 export function redeemReward(state: Family, record: Item, direct: boolean, now: string) {
     const id = identifier(record.id), childId = requireChild(state, record.childId);
+    const quick = record.quick === true, special = record.source === "special";
+    const name = quick && typeof record.reward === "string" ? record.reward.trim() : record.reward;
+    if (quick) {
+        ensure(record.source === "star" && record.rewardId == null, "快速兌換只能使用星星");
+        ensure(typeof name === "string" && name.length > 0 && name.length <= 80, "請填寫 1 至 80 字的獎品名稱");
+    }
     const prior = state.redemptions.find(item => item.id === id);
     if (prior) {
-        ensure(prior.childId === childId && prior.reward === record.reward && prior.cost === record.cost, "申請編號衝突，請重新整理");
+        ensure(prior.childId === childId && prior.reward === name && prior.cost === record.cost &&
+            (prior.quick === true) === quick && (prior.source === "special") === special &&
+            (!direct || prior.status === "completed"), "申請編號衝突，請重新整理");
         return false;
     }
-    const special = record.source === "special";
-    const reward = (special ? state.specialRewards : state.rewards).find(r =>
-        (record.rewardId ? r.id === record.rewardId : r.name === record.reward) && r.name === record.reward);
-    ensure(reward, "獎勵已變更，請重新選擇");
-    const cost = special ? 0 : amount(reward.cost);
-    ensure(record.cost === cost, "獎勵所需的星星已變更，請重新確認");
-    if (special) ensure(Number(reward.stock) > 0, "特殊獎勵已無庫存");
-    else if (!direct) ensure(childStarTotal(state.entries, state.redemptions, childId) >= cost, "星星不足，請重新整理");
-    const item = {id, childId, reward:reward.name, cost, date:localTime(now), createdAt:now, status:"pending", source:special?"special":"star"};
+    let cost: number;
+    if (quick) {
+        cost = amount(record.cost);
+    } else {
+        const reward = (special ? state.specialRewards : state.rewards).find(r =>
+            (record.rewardId ? r.id === record.rewardId : r.name === name) && r.name === name);
+        ensure(reward, "獎勵已變更，請重新選擇");
+        cost = special ? 0 : amount(reward.cost);
+        ensure(record.cost === cost, "獎勵所需的星星已變更，請重新確認");
+        if (special) ensure(Number(reward.stock) > 0, "特殊獎勵已無庫存");
+    }
+    if (!special && !direct) ensure(childStarTotal(state.entries, state.redemptions, childId) >= cost, "星星不足，請重新整理");
+    const item = {id, childId, reward:name, cost, date:localTime(now), createdAt:now, status:"pending",
+        source:special?"special":"star", ...(quick ? {quick:true} : {})};
     if (direct) fulfill(state, item, now, new Map());
     state.redemptions.unshift(item);
     return true;

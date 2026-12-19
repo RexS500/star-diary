@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { taipeiDateKey, addCalendarDays } from "../app/daily-task-logic.ts";
 import { childStarTotal, calculateChildStarBalance } from "../app/star-balance.ts";
+import { getWeeklyRedemptionSummary } from "../app/analytics-logic.ts";
+import { moveReward, visibleRewards } from "../app/reward-list.ts";
 import { mergeJournalRows } from "../app/journal-patch.ts";
 import { sha256Hex } from "../app/security-logic.ts";
 import { redeemReward, editEntry } from "../app/journal-operations.ts";
@@ -44,10 +46,12 @@ function fixture(t,state=seed()){
   const sqlite=new DatabaseSync(":memory:");
   t.after(()=>sqlite.close());
   sqlite.exec("CREATE TABLE family_state(family_id TEXT PRIMARY KEY, data TEXT, updated_at INTEGER)");
+  sqlite.exec("CREATE TABLE family_members(family_id TEXT, child_id TEXT, role TEXT, status TEXT)");
+  sqlite.exec("INSERT INTO family_members VALUES('home','a','child','active')");
   sqlite.prepare("INSERT INTO family_state VALUES(?,?,?)").run("home",JSON.stringify(state),1);
   const sql=[];
-  const DB={prepare(query){sql.push(query);const stmt=sqlite.prepare(query);return {bind(...args){
-    return {async first(){return stmt.get(...args)??null},async run(){return {meta:stmt.run(...args)}}};
+  const DB={async batch(statements){return Promise.all(statements.map(s=>s.all()))},prepare(query){sql.push(query);const stmt=sqlite.prepare(query);return {bind(...args){
+    return {async all(){return {results:stmt.all(...args)}},async first(){return stmt.get(...args)??null},async run(){return {meta:stmt.run(...args)}}};
   }}}};
   class AccessError extends Error{constructor(message,status){super(message);this.status=status}}
   const user={user:{id:"user"},familyId:"home",role:"owner",boundChildId:null,childAccountMode:null};
@@ -192,4 +196,117 @@ test("small responses merge without disturbing existing order, and an intervenin
   assert.ok(stale.state);
   assert.equal(stale.patch,undefined);
   assert.deepEqual(stale.state.entries,f.read().entries);
+});
+
+const quick={id:"one-off",childId:"a",quick:true,reward:"  一次手作  ",cost:5,status:"pending",source:"star"};
+test("one-off direct redemption is idempotent and leaves catalog and stocks alone", async t=>{
+  const f=fixture(t); await f.get();
+  const before=f.read();
+  const body={action:"redeem_now",record:{...quick,totalCost:1,quantity:3,completedAt:"bad",costSnapshot:2}};
+  for(const r of await Promise.all([f.post(body),f.post(body)]))assert.equal(r.status,200,r.error);
+  const after=f.read();
+  assert.deepEqual(after.rewards,before.rewards);
+  assert.deepEqual(after.specialRewards,before.specialRewards);
+  assert.equal(after.redemptions.length,before.redemptions.length+1);
+  const first=after.redemptions[0];
+  assert.equal(first.quick,true);
+  assert.equal(first.status,"completed");
+  assert.equal(first.reward,"一次手作");
+  assert.equal(first.cost,5);
+  assert.equal(first.quantity,undefined);
+  assert.equal(first.totalCost,undefined);
+  assert.equal(first.costSnapshot,undefined);
+  assert.equal(after.children[0].stars,3);
+  assert.equal(after.children[1].stars,2);
+  const stats=getWeeklyRedemptionSummary(after.redemptions,"a",{start:day,end:day});
+  assert.deepEqual(stats.map(item=>[item.name,item.quantity,item.totalCost]),[["一次手作",1,5]]);
+  assert.equal((await f.post({...body,record:{...quick,cost:3}})).status,409);
+});
+test("one-off request needs child access, never spends until approved, can only be approved once",async t=>{
+  const f=fixture(t);await f.get();
+  f.user.role="child";
+  const body={action:"child_redemption",record:quick};
+  assert.equal((await f.post({...body,action:"redeem_now"})).status,403);
+  assert.equal((await f.post({...body,record:{...quick,status:"completed"}})).status,400);
+  assert.equal((await f.post({...body,record:{...quick,childId:"b",cost:1}})).status,403);
+  f.permissions[0].canOperate=false;
+  assert.equal((await f.post(body)).status,403);
+  f.permissions[0].canOperate=true;
+  assert.equal((await f.post({...body,record:{...quick,cost:9}})).status,409);
+  assert.equal((await f.post(body)).status,200);
+  assert.equal((await f.post(body)).status,200);
+  assert.equal(f.read().redemptions[0].status,"pending");
+  assert.equal(f.read().children[0].stars,8);
+  assert.deepEqual(getWeeklyRedemptionSummary(f.read().redemptions,"a",{start:day,end:day}),[]);
+  f.user.role="owner";
+  assert.equal((await f.post({...body,action:"redeem_now"})).status,409);
+  const approval={action:"confirm_redemption",recordId:quick.id,childId:"a"};
+  for(const r of await Promise.all([f.post(approval),f.post(approval)]))assert.equal(r.status,200,r.error);
+  assert.equal(f.read().children[0].stars,3);
+  assert.equal(f.read().redemptions[0].quick,true);
+});
+test("one-off approval rechecks funds after a regular redemption and cancellation preserves balance",async t=>{
+  const f=fixture(t);await f.get();
+  assert.equal((await f.post({action:"child_redemption",record:quick})).status,200);
+  assert.equal((await f.post({action:"redeem_now",record:red})).status,200);
+  const request={recordId:quick.id,childId:"a"};
+  assert.equal((await f.post({action:"confirm_redemption",...request})).status,409);
+  assert.equal((await f.post({action:"cancel_redemption",...request})).status,200);
+  assert.equal(f.read().children[0].stars,1);
+  assert.equal(f.read().redemptions.some(row=>row.id===quick.id&&row.status==="pending"),false);
+});
+test("quick redemption cannot mix with catalog or special stock, or use invalid names and amounts",async t=>{
+  const f=fixture(t);await f.get();
+  const before=f.read();
+  for(const extra of [{source:"special",reward:"餅乾"},{rewardId:"park"},{reward:"　"},{reward:null},{reward:"x".repeat(81)},
+    ...[0,-1,2.5,9,"2",null,Number.MAX_SAFE_INTEGER+1].map(cost=>({cost}))]){
+    assert.equal((await f.post({action:"redeem_now",record:{...quick,...extra}})).status,409);
+  }
+  assert.deepEqual(f.read(),before);
+  const results=await Promise.all(["q1","q2"].map(id=>f.post({action:"redeem_now",record:{...quick,id}})));
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  assert.equal(f.read().children[0].stars,3);
+});
+
+test("reward search, cost and date views do not mutate custom order or hide an active draft",()=>{
+  const rows=[{id:"c",name:"冰淇淋",cost:8,createdAt:"2026-11-01T10:20:30.000Z"},
+    {id:"a",name:"卡包Ａ",cost:10},{id:"b",name:"卡包B",cost:5}];
+  const ids=(items)=>items.map(i=>i.id).join("");
+  assert.equal(ids(visibleRewards(rows,"  卡包a ","custom")),"a");
+  assert.equal(ids(visibleRewards(rows,"卡包","costAsc")),"ba");
+  assert.equal(ids(visibleRewards(rows,"","costDesc")),"acb");
+  assert.equal(ids(visibleRewards(rows,"","newest")),"cba");
+  const edited=[rows[0],{...rows[1],name:"餅乾",cost:1},rows[2]];
+  assert.equal(ids(visibleRewards(edited,"卡包","costAsc",rows[1])),"ba");
+  assert.equal(ids(visibleRewards(edited,"卡包","costAsc")),"b");
+  assert.equal(moveReward(rows,"c",-1),rows);
+  assert.equal(moveReward(rows,"b",1),rows);
+  const moved=moveReward(rows,"b",-1);
+  assert.equal(ids(visibleRewards(moved,"","custom")),"cba");
+  assert.equal(ids(visibleRewards(moved,"","newest")),"cba");
+  assert.equal(ids(rows),"cab");
+});
+
+test("saving a reordered catalog preserves prior prizes, creation order, and completed one-offs",async t=>{
+  const initial=seed();
+  initial.rewards.push({id:"game",icon:"🎮",name:"桌遊",cost:8});
+  const f=fixture(t,initial);
+  const start=await (await f.get()).json();
+  const spent=await f.post({action:"redeem_now",record:quick,patchFrom:start.revision});
+  assert.equal(spent.status,200,spent.error);
+  assert.equal(spent.patch.redemptions[0].quick,true);
+  assert.equal((await f.post({action:"save",expectedRevision:start.revision,state:start.state})).status,409);
+  const current=await (await f.get()).json();
+  const next={...current.state,rewards:[
+    {id:"new",icon:"🎁",name:"新獎品",cost:9,createdAt:now},...moveReward(current.state.rewards,"game",-1)
+  ]};
+  const saved=await f.post({action:"save",state:next,expectedRevision:current.revision});
+  assert.equal(saved.status,200,saved.error);
+  const latest=await (await f.get()).json();
+  assert.deepEqual(latest.state.rewards.map(row=>row.id),["new","game","park"]);
+  assert.equal(latest.state.rewards[0].createdAt,now);
+  assert.equal(latest.state.rewards[1].legacyOrder,1);
+  assert.deepEqual(latest.state.redemptions,current.state.redemptions);
+  assert.deepEqual(latest.state.specialRewards,current.state.specialRewards);
+  assert.equal(latest.state.children[0].stars,3);
 });
